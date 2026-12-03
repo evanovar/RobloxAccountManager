@@ -10,10 +10,19 @@ import threading
 import time
 import webbrowser
 import uuid
+from pathlib import Path
 
 from utils import motion, icons, splash, theme_runtime, theme_styles
 from utils.theme_editor import ThemeEditor
-from utils.app_paths import get_app_dir, get_data_dir, get_resource_path
+from utils.app_paths import (
+    DATA_DIR_ENV,
+    get_app_dir,
+    get_data_dir,
+    get_default_data_dir,
+    get_preferred_data_dir,
+    get_resource_path,
+    set_preferred_data_dir,
+)
 from utils.version import APP_VERSION
 
 _ROOT_DIR = get_app_dir()
@@ -49,7 +58,7 @@ from classes import (
     PasswordRequiredError,
     RobloxAccountManager,
 )
-from classes.encryption import EncryptionConfig, PasswordEncryption
+from classes.encryption import EncryptionConfig
 from classes.operation_result import OperationResult, ensure_result
 from classes.roblox_api import RobloxAPI
 
@@ -1625,6 +1634,9 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         choice_lay.addStretch()
 
         cont_row = QHBoxLayout()
+        choose_folder_btn = QPushButton("Choose Data Folder")
+        choose_folder_btn.clicked.connect(self._on_choose_data_folder)
+        cont_row.addWidget(choose_folder_btn)
         cont_row.addStretch()
         self._setup_continue_btn = QPushButton("Continue")
         theme_runtime.bind_style(self._setup_continue_btn, f"""
@@ -1695,9 +1707,11 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 self._setup_stack.setCurrentIndex(1)
 
         def _do_hardware():
-            data_folder = get_data_dir()
-            enc = EncryptionConfig(os.path.join(data_folder, "encryption_config.json"))
-            enc.enable_hardware_encryption()
+            try:
+                self.manager.switch_encryption_method("hardware")
+            except Exception as exc:
+                _show_error(self, "Could Not Enable Hardware Encryption", str(exc))
+                return
             _show_info(self, "Hardware Encryption Enabled",
                        "Hardware-based encryption is now active.\n"
                        "Your accounts will be encrypted automatically.")
@@ -1713,9 +1727,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 QMessageBox.StandardButton.No,
             )
             if res == QMessageBox.StandardButton.Yes:
-                data_folder = get_data_dir()
-                enc = EncryptionConfig(os.path.join(data_folder, "encryption_config.json"))
-                enc.disable_encryption()
+                self.manager.encryption_config.disable_encryption()
                 self._on_setup_complete()
 
         def _on_confirm_pw():
@@ -1727,10 +1739,13 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             if pw1 != pw2:
                 self._setup_pw_err.setText("Passwords do not match.")
                 return
-            data_folder = get_data_dir()
-            enc = EncryptionConfig(os.path.join(data_folder, "encryption_config.json"))
-            temp = PasswordEncryption(pw1)
-            enc.enable_password_encryption(temp.get_salt_b64())
+            try:
+                self.manager.switch_encryption_method("password", password=pw1)
+            except Exception as exc:
+                _show_error(self, "Could Not Enable Password Encryption", str(exc))
+                return
+            self._setup_pw_entry1.clear()
+            self._setup_pw_entry2.clear()
             _show_info(self, "Password Encryption Enabled",
                        "Password encryption is now active.\n"
                        "Keep your password safe, there is no recovery method.")
@@ -1743,6 +1758,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         return panel
 
     def _on_setup_complete(self):
+        self._update_encryption_badge()
         self._setup_nav_btn.hide()
         for b in self._normal_nav_btns:
             b.show()
@@ -3589,6 +3605,26 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         f.addWidget(_enc_btn)
 
         f.addWidget(_sec("DATA"))
+        f.addWidget(QLabel("Data Folder"))
+        current_folder = QLineEdit(os.path.normpath(get_data_dir()))
+        current_folder.setReadOnly(True)
+        current_folder.setAccessibleName("Data Folder")
+        f.addWidget(current_folder)
+
+        folder_row = QHBoxLayout()
+        choose_folder = QPushButton("Choose Folder")
+        choose_folder.clicked.connect(self._on_choose_data_folder)
+        folder_row.addWidget(choose_folder)
+        reset_folder = QPushButton("Use LocalAppData")
+        reset_folder.setEnabled(
+            os.path.normcase(os.path.normpath(get_data_dir()))
+            != os.path.normcase(os.path.normpath(get_default_data_dir()))
+            or get_preferred_data_dir() != get_default_data_dir()
+        )
+        reset_folder.clicked.connect(lambda: self._switch_data_folder(None))
+        folder_row.addWidget(reset_folder)
+        f.addLayout(folder_row)
+
         _export_btn = QPushButton("Export Accounts")
         _export_btn.setToolTip(
             "Save all accounts to a file protected by a password you choose.\n"
@@ -5377,6 +5413,24 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                     QMessageBox.warning(self, "Password Mismatch", "Passwords do not match.")
                     continue
             return password
+
+    def _on_choose_data_folder(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "Choose Data Folder", get_data_dir())
+        if folder:
+            self._switch_data_folder(folder)
+
+    def _switch_data_folder(self, folder: str | None) -> None:
+        editor = getattr(self, "_theme_editor", None)
+        if editor is not None and not editor.confirm_discard():
+            return
+        try:
+            set_preferred_data_dir(folder)
+        except (OSError, ValueError) as exc:
+            _show_error(self, "Could Not Set Data Folder", str(exc))
+            return
+        app = QApplication.instance()
+        app.setProperty("restart_for_data_folder", True)
+        app.exit(0)
 
     def _on_sett_export_accounts(self) -> None:
         if not self.manager.accounts:
@@ -8970,11 +9024,16 @@ def apply_palette(app: QApplication) -> None:
     theme_runtime.palette(app)
 
 class _PasswordDialog(QDialog):
+    _WIPE_STYLE = f"""
+        QPushButton {{ color: {theme_styles.ERROR}; border: 1px solid {theme_styles.ERROR}; }}
+        QPushButton:hover, QPushButton:focus {{ background: @RAM_DANGER_SURFACE@; color: {theme_styles.ERROR}; }}
+        """
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.password_value = ""
+        self.recovery_switch_profile: bool | None = None
         self.setWindowTitle("Password Required")
-        self.setFixedSize(360, 130)
         theme_runtime.bind_style(self, theme_styles.DIALOG)
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.MSWindowsFixedSizeDialogHint)
 
@@ -8989,6 +9048,23 @@ class _PasswordDialog(QDialog):
         self._entry.setPlaceholderText("Password")
         self._entry.returnPressed.connect(self._on_accept)
         lay.addWidget(self._entry)
+        self._password_error = QLabel()
+        self._password_error.setWordWrap(True)
+        theme_runtime.bind_style(self._password_error, f'color: {theme_styles.ERROR};')
+        self._password_error.hide()
+        lay.addWidget(self._password_error)
+        self._entry.textEdited.connect(self._password_error.hide)
+
+        forgot_btn = QPushButton("Forgot your password?")
+        forgot_btn.setAutoDefault(False)
+        forgot_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        theme_runtime.bind_style(forgot_btn, f"""
+            QPushButton {{ background: transparent; border: 0; padding: 0;
+                text-decoration: underline; color: {theme_styles.MUTED}; }}
+            QPushButton:focus {{ border: 1px solid {theme_styles.MUTED}; }}
+            """)
+        forgot_btn.clicked.connect(self._show_password_help)
+        lay.addWidget(forgot_btn, alignment=Qt.AlignmentFlag.AlignLeft)
 
         btn_row = QHBoxLayout()
         btn_row.addStretch(1)
@@ -9000,11 +9076,113 @@ class _PasswordDialog(QDialog):
         btn_row.addWidget(ok_btn)
         btn_row.addWidget(cn_btn)
         lay.addLayout(btn_row)
+        lay.setSizeConstraints(
+            QVBoxLayout.SizeConstraint.SetDefaultConstraint,
+            QVBoxLayout.SizeConstraint.SetFixedSize,
+        )
+        self.setFixedWidth(420)
 
     def _on_accept(self):
         self.password_value = self._entry.text()
+        if not self.password_value:
+            self.show_password_error("Enter your password to unlock RAM.")
+            return
         self.accept()
 
+    def show_password_error(self, message: str) -> None:
+        self.password_value = ""
+        self._entry.clear()
+        self._password_error.setText(message)
+        self._password_error.show()
+        self._entry.setFocus()
+
+    def _show_password_help(self) -> None:
+        dialog = QMessageBox(self)
+        dialog.setWindowTitle("Forgot your password?")
+        dialog.setText("Unfortunately, there is no password recovery.")
+        dialog.setInformativeText(
+            "Choose another data folder to keep this profile intact, or wipe this profile "
+            "to start over. Wiping permanently deletes its saved accounts and settings."
+        )
+        choose = dialog.addButton("Choose Data Folder", QMessageBox.ButtonRole.ActionRole)
+        wipe = dialog.addButton("Wipe Data", QMessageBox.ButtonRole.DestructiveRole)
+        theme_runtime.bind_style(wipe, self._WIPE_STYLE)
+        dialog.addButton(QMessageBox.StandardButton.Cancel)
+        dialog.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        dialog.exec()
+        if dialog.clickedButton() == choose:
+            self._choose_recovery_folder()
+        elif dialog.clickedButton() == wipe:
+            self._wipe_locked_profile()
+
+    def _choose_recovery_folder(self) -> None:
+        current = Path(get_data_dir()).resolve()
+        folder = QFileDialog.getExistingDirectory(self, "Choose Data Folder", str(current))
+        if not folder:
+            return
+        try:
+            if Path(folder).resolve() == current:
+                raise ValueError("Choose a different data folder.")
+            set_preferred_data_dir(folder)
+        except (OSError, ValueError) as exc:
+            _show_error(self, "Could Not Set Data Folder", str(exc))
+            return
+        self.recovery_switch_profile = True
+        self.reject()
+
+    def _wipe_locked_profile(self) -> None:
+        folder = Path(get_data_dir()).resolve()
+        confirm = QMessageBox(self)
+        confirm.setIcon(QMessageBox.Icon.Warning)
+        confirm.setWindowTitle("Permanently Wipe RAM Data?")
+        confirm.setTextFormat(Qt.TextFormat.PlainText)
+        confirm.setText(f"Permanently delete RAM's saved accounts, settings, and files in this folder?\n\n{folder}")
+        wipe = confirm.addButton("Wipe Data", QMessageBox.ButtonRole.DestructiveRole)
+        theme_runtime.bind_style(wipe, self._WIPE_STYLE)
+        confirm.addButton(QMessageBox.StandardButton.Cancel)
+        confirm.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        confirm.exec()
+        if confirm.clickedButton() != wipe:
+            return
+        try:
+            _wipe_password_profile(folder)
+        except OSError as exc:
+            _show_error(self, "Could Not Wipe Data", str(exc))
+            return
+        self.recovery_switch_profile = False
+        self.reject()
+
+
+def _wipe_password_profile(folder: Path) -> None:
+    logs = folder / "logs"
+    with diagnostics.release_session_log_for_wipe(str(logs)):
+        if logs.is_symlink():
+            logs.unlink()
+        elif logs.is_junction():
+            logs.rmdir()
+        elif logs.is_dir():
+            shutil.rmtree(logs)
+
+    for name in (
+        "saved_accounts.json", "saved_accounts.json.bak", "ui_settings.json",
+        "groups.json", "favorites.json", "recent_games.json", "auto_rejoin.json",
+        "RobloxSettings.json", "handle64.exe",
+    ):
+        path = folder / name
+        path.unlink(missing_ok=True)
+        path.with_name(name + ".corrupt").unlink(missing_ok=True)
+
+    for name in ("themes", "avatar_cache", "Chromium", "crash_logs"):
+        path = folder / name
+        if path.is_symlink():
+            path.unlink()
+        elif path.is_junction():
+            path.rmdir()
+        elif path.is_dir():
+            shutil.rmtree(path)
+
+    (folder / "encryption_config.json.corrupt").unlink(missing_ok=True)
+    (folder / "encryption_config.json").unlink(missing_ok=True)
 
 def _show_account_recovery_warning(manager):
     source = manager.accounts_recovery_source
@@ -9016,6 +9194,26 @@ def _show_account_recovery_warning(manager):
             "saved copy was loaded instead. Recent changes may be missing.\n\n"
             f"Backup:\n{source}",
         )
+
+
+def _restart_after_data_change(*, switch_profile: bool) -> int:
+    command = [sys.executable]
+    environment = os.environ.copy()
+    if switch_profile:
+        environment.pop(DATA_DIR_ENV, None)
+    else:
+        environment[DATA_DIR_ENV] = get_data_dir()
+    if getattr(sys, "frozen", False):
+        environment["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    else:
+        command.append(os.path.abspath(sys.argv[0]))
+    command.extend(sys.argv[1:])
+    try:
+        subprocess.Popen(command, env=environment)
+    except OSError as exc:
+        diagnostics.show_native_error("Could Not Restart RAM", f"Open RAM again to continue.\n\n{exc}")
+        return 1
+    return 0
 
 
 def main(icon_path: str | None = None, *, smoke_test: bool = False) -> int:
@@ -9034,7 +9232,6 @@ def main(icon_path: str | None = None, *, smoke_test: bool = False) -> int:
         )
     diagnostics.set_startup_stage("QApplication ready")
 
-    password = None
     try:
         diagnostics.set_startup_stage("loading encryption settings")
         splash.status("Loading settings", 0.35)
@@ -9042,15 +9239,9 @@ def main(icon_path: str | None = None, *, smoke_test: bool = False) -> int:
         os.makedirs(data_folder, exist_ok=True)
         enc_cfg = EncryptionConfig(os.path.join(data_folder, "encryption_config.json"))
 
-        if (enc_cfg.is_encryption_enabled()
-                and enc_cfg.get_encryption_method() == "password"):
-            splash.pause()
-            dlg = _PasswordDialog()
-            if dlg.exec() != QDialog.DialogCode.Accepted or not dlg.password_value:
-                _show_error(None, "Error", "Password is required.")
-                return 1
-            password = dlg.password_value
-            splash.resume()
+        password_required = (
+            enc_cfg.is_encryption_enabled() and enc_cfg.get_encryption_method() == "password"
+        )
     except Exception as exc:
         crash_path = diagnostics.report_exception(
             "Loading encryption settings",
@@ -9067,8 +9258,28 @@ def main(icon_path: str | None = None, *, smoke_test: bool = False) -> int:
 
     try:
         diagnostics.set_startup_stage("initializing account manager")
-        splash.status("Opening your accounts", 0.5)
-        manager = RobloxAccountManager(password=password)
+        if password_required:
+            splash.pause()
+            dlg = _PasswordDialog()
+            while True:
+                result = dlg.exec()
+                if dlg.recovery_switch_profile is not None:
+                    splash.dismiss()
+                    return _restart_after_data_change(switch_profile=dlg.recovery_switch_profile)
+                if result != QDialog.DialogCode.Accepted:
+                    splash.dismiss()
+                    return 1
+                try:
+                    manager = RobloxAccountManager(password=dlg.password_value)
+                except AccountPasswordError:
+                    dlg.show_password_error("Incorrect password. Please try again.")
+                else:
+                    splash.status("Opening your accounts", 0.5)
+                    splash.resume()
+                    break
+        else:
+            splash.status("Opening your accounts", 0.5)
+            manager = RobloxAccountManager(password=None)
     except AccountPasswordError as exc:
         print(f"[ERROR] ACCOUNT_PASSWORD_INVALID: {exc}")
         _show_error(
@@ -9174,7 +9385,11 @@ def main(icon_path: str | None = None, *, smoke_test: bool = False) -> int:
         splash.status("Ready", 1.0)
         splash.reveal(window, on_ready=window._restore_multi_roblox)
     diagnostics.mark_ui_ready()
-    return app.exec()
+    exit_code = app.exec()
+    if app.property("restart_for_data_folder"):
+        app.setProperty("restart_for_data_folder", False)
+        return _restart_after_data_change(switch_profile=True)
+    return exit_code
 
 
 if __name__ == "__main__":

@@ -16,12 +16,14 @@ if len(sys.argv) > 1 and sys.argv[1] == "--window-log-probe":
 
     raise SystemExit(helper_main(sys.argv[2:]))
 
-from utils.app_paths import apply_data_dir_argument
+from utils.app_paths import apply_data_dir_argument, initialize_data_dir
 
 sys.argv[:] = apply_data_dir_argument(sys.argv)
 SMOKE_TEST = "--smoke-test" in sys.argv[1:]
 if SMOKE_TEST:
     sys.argv.remove("--smoke-test")
+
+_data_dir_warning = initialize_data_dir()
 
 from features import diagnostics
 import features.settings_store as settings_store
@@ -29,6 +31,8 @@ from utils.app_paths import get_data_dir, get_resource_path
 from utils.version import APP_VERSION
 
 diagnostics.install(APP_VERSION)
+if _data_dir_warning:
+    print(f"[WARNING] {_data_dir_warning}")
 
 from utils import splash
 

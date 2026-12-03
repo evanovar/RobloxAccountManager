@@ -5,6 +5,7 @@ Diagnostics and crash reporting.
 from __future__ import annotations
 
 import collections
+from contextlib import contextmanager
 import ctypes
 from datetime import datetime
 import os
@@ -94,6 +95,28 @@ def _safe_write(path: str, text: str) -> None:
             handle.write(text)
     except Exception:
         pass
+
+
+@contextmanager
+def release_session_log_for_wipe(log_dir: str):
+    global _SESSION_LOG_HANDLE, _SESSION_LOG_PATH
+    with _LOCK:
+        original_path = _SESSION_LOG_PATH
+        owns_log = bool(original_path) and (
+            os.path.normcase(os.path.realpath(os.path.dirname(original_path)))
+            == os.path.normcase(os.path.realpath(log_dir))
+        )
+        if owns_log:
+            if _SESSION_LOG_HANDLE is not None:
+                _SESSION_LOG_HANDLE.close()
+                _SESSION_LOG_HANDLE = None
+            _SESSION_LOG_PATH = ""
+    try:
+        yield
+    finally:
+        with _LOCK:
+            if owns_log and os.path.isfile(original_path):
+                _SESSION_LOG_PATH = original_path
 
 
 def _record_line(line: str, stream_name: str = "stdout") -> None:

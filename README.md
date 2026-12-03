@@ -186,7 +186,9 @@ While Multi Roblox protects the native files, Roblox cannot persist shared app c
 
 Evanovar RAM stores its application data in `AccountManagerData`. This includes saved accounts and their backup, encryption configuration, groups, favorites, recent games, Auto-Rejoin configurations, UI preferences, the local `RobloxSettings.json` profile, avatar cache, and diagnostic logs. Downloaded portable Chromium is also kept there. Saved custom themes and their background copies live under `themes/`, so moving the original media does not break a saved theme. Existing appearance settings migrate automatically.
 
-By default this folder is created next to the application. To keep the data somewhere else, or to run separate profiles side by side, start the application with `--data-dir "D:/Profiles/Alt"` or set the `RAM_DATA_DIR` environment variable. The option wins over the variable, and relative paths, `~` and `%VARIABLES%` are expanded.
+The default folder is `%LOCALAPPDATA%\Evanovar\RobloxAccountManager\AccountManagerData`. The first launch using this default copies an existing `AccountManagerData` folder from beside the application if the default folder does not already exist. The original stays available as a backup.
+
+Choose another profile folder in **Settings > Misc > Data** to restart RAM into that folder. An empty folder starts a new profile. **Use LocalAppData** restores the default folder and restarts RAM. To override the saved choice for a launch or run separate profiles side by side, start RAM with `--data-dir "D:/Profiles/Alt"` or set `RAM_DATA_DIR`. The command-line option takes precedence over the environment variable, and both take precedence over the saved choice. Relative paths, `~`, and `%VARIABLES%` are expanded for these overrides.
 
 The application does not include a telemetry or advertising integration. Network requests support account operations and enabled or requested features:
 
