@@ -5647,12 +5647,15 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             status_str = "active"   if active else "inactive"
             status_color = self._AR_ACTIVE_COLOR if active else self._AR_INACTIVE_COLOR
             status_detail = self._ar_statuses.get(account, "")
-            if active and status_detail.startswith("Waiting:"):
+            if status_detail == "INACTIVE":
+                status_str, status_color = ('inactive', self._AR_INACTIVE_COLOR)
+            elif active and status_detail.startswith("Waiting:"):
                 status_str, status_color = ('waiting', theme_styles.NOTE)
             elif active and status_detail.startswith(("Launching", "Rejoining")):
                 status_str, status_color = ('launching', theme_styles.NOTE)
             status_lbl = QLabel(status_str)
-            status_lbl.setToolTip(status_detail)
+            if status_detail != "INACTIVE":
+                status_lbl.setToolTip(status_detail)
             status_lbl.setAlignment(Qt.AlignmentFlag.AlignVCenter)
             theme_runtime.bind_style(status_lbl, f'color: {status_color}; font-size: 10px;')
             row_lay.addWidget(status_lbl)
@@ -8749,6 +8752,7 @@ class _AutoRejoinAddWindow(QDialog):
 
         self._presence_chk = QCheckBox("Check account presence")
         self._presence_chk.setChecked(True)
+        self._presence_chk.setToolTip("Check whether the account is still online in Roblox before launching.")
         theme_runtime.bind_style(self._presence_chk, _CHK)
         self._presence_chk.toggled.connect(self._update_presence_place_controls)
         right.addWidget(self._presence_chk)
@@ -8761,9 +8765,14 @@ class _AutoRejoinAddWindow(QDialog):
         self._update_presence_place_controls()
 
         self._internet_chk = QCheckBox("Check internet before launch")
-        self._internet_chk.setChecked(True)
+        self._internet_chk.setChecked(False)
         theme_runtime.bind_style(self._internet_chk, _CHK)
         right.addWidget(self._internet_chk)
+
+        self._temp_lock_chk = QCheckBox("Temporary lock after repeated launches")
+        self._temp_lock_chk.setChecked(False)
+        theme_runtime.bind_style(self._temp_lock_chk, _CHK)
+        right.addWidget(self._temp_lock_chk)
 
         right.addStretch(1)
 
@@ -8839,7 +8848,8 @@ class _AutoRejoinAddWindow(QDialog):
         self._presence_chk.setChecked(bool(cfg.get("check_presence", True)))
         self._presence_place_chk.setChecked(bool(cfg.get("check_place_id", True)))
         self._update_presence_place_controls()
-        self._internet_chk.setChecked(bool(cfg.get("check_internet", True)))
+        self._internet_chk.setChecked(bool(cfg.get("check_internet", False)))
+        self._temp_lock_chk.setChecked(bool(cfg.get("temp_lock_enabled", False)))
 
     def _update_presence_place_controls(self):
         self._presence_place_chk.setEnabled(self._presence_chk.isChecked())
@@ -8979,6 +8989,7 @@ class _AutoRejoinAddWindow(QDialog):
             "check_presence": self._presence_chk.isChecked(),
             "check_place_id": self._presence_place_chk.isChecked(),
             "check_internet": self._internet_chk.isChecked(),
+            "temp_lock_enabled": self._temp_lock_chk.isChecked(),
         }
 
         if self._edit_mode:

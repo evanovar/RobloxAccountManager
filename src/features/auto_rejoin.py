@@ -11,6 +11,7 @@ import subprocess
 import threading
 import time
 import random
+from collections import deque
 import psutil
 import requests
 from typing import Callable, Optional
@@ -309,11 +310,15 @@ class AutoRejoinWorker:
         self._process_identity: RobloxProcessIdentity | None = None
         self._owned_processes: set[RobloxProcessIdentity] = set()
         self._target_user_id: int | None = None
+        self._recent_launches: deque[float] = deque()
+        self._temp_locked = False
 
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
             return
         self._stop.clear()
+        self._recent_launches.clear()
+        self._temp_locked = False
         self._thread = threading.Thread(
             target=self._run,
             daemon=True,
@@ -341,9 +346,20 @@ class AutoRejoinWorker:
         return self._stop.wait(base + jitter)
 
     def _can_launch(self) -> bool:
-        if not self.config.get("check_internet", True):
+        if not self.config.get("check_internet", False):
             return True
         return _has_internet()
+
+    def _record_launch(self, now: float) -> None:
+        if not self.config.get("temp_lock_enabled", False):
+            return
+        while self._recent_launches and now - self._recent_launches[0] >= 120:
+            self._recent_launches.popleft()
+        self._recent_launches.append(now)
+        if len(self._recent_launches) >= 1:
+            self._temp_locked = True
+            self._stop.set()
+            self._emit("INACTIVE")
 
     def _resolve_destination(self, cookie: str, previous_job_id: str = "") -> tuple[str, str, str] | None:
         if self.config.get("join_mode", "place") != "user":
@@ -416,12 +432,17 @@ class AutoRejoinWorker:
             if not ok:
                 return False
 
+            launched_at = time.monotonic()
+            self._record_launch(launched_at)
+            if self._temp_locked:
+                return True
+
             evidence = getattr(ok, 'data', None)
             tracker = ""
             if isinstance(evidence, dict) and str(evidence.get('expected_user_id', '')) == str(user_id):
                 tracker = str(evidence.get('browser_tracker_id') or "")
 
-            deadline = time.monotonic() + 30.0
+            deadline = launched_at + 30.0
             while time.monotonic() < deadline:
                 if self._stop.wait(0.5):
                     return False
@@ -795,5 +816,6 @@ class AutoRejoinWorker:
                 if self._wait(check_interval):
                     break
 
-        self._emit("INACTIVE")
+        if not self._temp_locked:
+            self._emit("INACTIVE")
         print(f"[Auto-Rejoin] [{self.account}] Worker stopped.")

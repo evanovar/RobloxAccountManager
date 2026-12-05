@@ -11,6 +11,40 @@ class AutoRejoinTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(auto_rejoin._PID_UID_CACHE, {}, clear=True))
 
+    def test_temp_lock_keeps_fifth_client_open_and_stops_only_that_account(self):
+        status = Mock()
+        manager = SimpleNamespace(launch_roblox=Mock(return_value=True))
+        worker = auto_rejoin.AutoRejoinWorker("test", {"temp_lock_enabled": True}, manager, status)
+        other = auto_rejoin.AutoRejoinWorker("other", {}, manager, Mock())
+        for timestamp in (0, 10, 20, 30):
+            worker._record_launch(timestamp)
+        with (
+            patch.object(auto_rejoin, "_get_roblox_processes", return_value={}),
+            patch.object(auto_rejoin.settings_store, "load", return_value={}),
+            patch.object(auto_rejoin.time, "monotonic", return_value=40),
+            patch.object(auto_rejoin, "_terminate_process") as terminate,
+        ):
+            self.assertTrue(worker._launch_and_track("333", "123", "", ""))
+        self.assertTrue(worker._stop.is_set())
+        self.assertTrue(worker._temp_locked)
+        self.assertFalse(other._stop.is_set())
+        terminate.assert_not_called()
+        self.assertEqual(status.call_args.args[1], "INACTIVE")
+
+    def test_temp_lock_uses_a_rolling_two_minute_window(self):
+        worker = auto_rejoin.AutoRejoinWorker("test", {"temp_lock_enabled": True}, Mock(), Mock())
+        for timestamp in (0, 30, 60, 90, 120):
+            worker._record_launch(timestamp)
+        self.assertFalse(worker._temp_locked)
+        worker._record_launch(121)
+        self.assertTrue(worker._temp_locked)
+
+    def test_temp_lock_can_be_disabled(self):
+        worker = auto_rejoin.AutoRejoinWorker("test", {"temp_lock_enabled": False}, Mock(), Mock())
+        for timestamp in range(10):
+            worker._record_launch(timestamp)
+        self.assertFalse(worker._stop.is_set())
+
     def test_scan_keeps_all_processes_for_each_user(self):
         first = (101, 10.0)
         second = (202, 20.0)
