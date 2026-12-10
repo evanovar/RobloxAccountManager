@@ -455,27 +455,15 @@ class RobloxAccountManager:
                 options.add_argument("--no-default-browser-check")
                 if not interactive:
                     options.add_argument("--disable-blink-features=AutomationControlled")
-                    options.add_experimental_option("excludeSwitches", ["enable-automation", "enable-logging"])
+                    options.add_experimental_option("excludeSwitches", [
+                        "enable-automation",
+                        "enable-logging",
+                        "disable-background-timer-throttling",
+                        "disable-backgrounding-occluded-windows",
+                        "disable-renderer-backgrounding",
+                    ])
                     options.add_experimental_option("useAutomationExtension", False)
                     options.add_argument("--log-level=3")
-                    options.add_argument("--silent")
-                    options.add_argument("--disable-logging")
-                    options.add_argument("--disable-gpu-logging")
-                    options.add_argument("--disable-default-apps")
-                    options.add_argument("--disable-plugins")
-                    options.add_argument("--disable-dev-shm-usage")
-                    options.add_argument("--no-sandbox")
-                    options.add_argument("--disable-gpu")
-                    options.add_argument("--disable-background-timer-throttling")
-                    options.add_argument("--disable-renderer-backgrounding")
-                    options.add_argument("--disable-backgrounding-occluded-windows")
-                    options.add_argument("--disable-component-extensions-with-background-pages")
-                    options.add_argument("--disable-hang-monitor")
-                    options.add_argument("--disable-prompt-on-repost")
-                    options.add_argument("--disable-domain-reliability")
-                    options.add_argument("--disable-component-update")
-                    options.add_argument("--disable-background-networking")
-                    options.add_argument("--aggressive-cache-discard")
             elif browser_key == "edge":
                 options = EdgeOptions()
                 if executable_path:
@@ -909,6 +897,7 @@ class RobloxAccountManager:
                 setup_result = self.setup_browser_driver(
                     browser=browser,
                     browser_path=browser_path,
+                    interactive=False,
                 )
                 if not setup_result:
                     print(
