@@ -171,6 +171,14 @@ class HeadlessManager:
         with self._lock:
             return bool(username) and username.lower() in self._auto_hide
 
+    def hide_accounts_now(self, usernames) -> list[int]:
+        names = {str(name).lower() for name in usernames if name}
+        with self._lock:
+            pids = sorted(pid for pid, user in self._pid_username.items() if user.lower() in names)
+        for pid in pids:
+            self.set_hidden(pid, True)
+        return pids
+
     def rescan_now(self) -> None:
         threading.Thread(target=self._do_scan, daemon=True, name="HeadlessRescan").start()
 

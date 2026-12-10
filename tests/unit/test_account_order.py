@@ -1,6 +1,6 @@
 import unittest
 
-from features.account_order import move_account
+from features.account_order import move_account, move_accounts
 
 ORDER = ["a", "b", "c", "d", "e"]
 
@@ -31,6 +31,26 @@ class MoveAccountTests(unittest.TestCase):
         original = list(ORDER)
         move_account(ORDER, "e", "a", ORDER)
         self.assertEqual(ORDER, original)
+
+
+
+class MoveAccountsTests(unittest.TestCase):
+    def test_block_keeps_list_order_whatever_order_it_was_picked_in(self):
+        self.assertEqual(move_accounts(ORDER, ["e", "b"], "a", ORDER), ["b", "e", "a", "c", "d"])
+
+    def test_block_moves_to_the_end(self):
+        self.assertEqual(move_accounts(ORDER, ["a", "c"], None, ORDER), ["b", "d", "e", "a", "c"])
+
+    def test_dropping_inside_the_block_anchors_on_the_next_account_outside_it(self):
+        self.assertEqual(move_accounts(ORDER, ["b", "d"], "d", ORDER), ["a", "c", "b", "d", "e"])
+        self.assertEqual(move_accounts(ORDER, ["d", "e"], "e", ORDER), ["a", "b", "c", "d", "e"])
+
+    def test_filtered_view_end_lands_after_last_visible_account(self):
+        self.assertEqual(move_accounts(ORDER, ["a", "b"], None, ["a", "b", "d"]), ["c", "d", "a", "b", "e"])
+
+    def test_unknown_names_change_nothing(self):
+        self.assertEqual(move_accounts(ORDER, ["zz"], "a", ORDER), ORDER)
+        self.assertEqual(move_accounts(ORDER, ["a"], "zz", ORDER), ORDER)
 
 
 if __name__ == "__main__":

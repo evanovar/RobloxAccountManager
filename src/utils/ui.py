@@ -35,7 +35,7 @@ from PySide6.QtCore import (
     QEvent, QObject, QPoint, QSize, Qt, QTimer, Signal,
 )
 from PySide6.QtGui import (
-    QAction, QColor, QCursor, QFont, QIcon, QPainter, QPainterPath,
+    QAction, QColor, QCursor, QFont, QFontMetrics, QIcon, QPainter, QPainterPath,
     QKeySequence, QPixmap, QPolygon, QRegion, QShortcut, QTextCharFormat,
 )
 from PySide6.QtWidgets import (
@@ -74,6 +74,7 @@ import features.chromium as chromium_mod
 import features.diagnostics as diagnostics
 import features.favorites as favorites_mod
 import features.groups as groups
+import features.category_layout as category_layout
 import features.game_selector as game_selector_mod
 import features.headless_manager as headless_manager_mod
 import features.presence as presence_mod
@@ -89,8 +90,8 @@ import features.windows_startup as windows_startup_mod
 
 
 class _DragDropFilter(QObject):
-    reorder_requested = Signal(int, int) # (from_row, insert_before_row)
-    HOLD_MS = 800 # hold duration before drag starts (ms)
+    reorder_requested = Signal(object, int) # (list of dragged rows, insert_before_row)
+    HOLD_MS = 200 # short hold that starts a drag on any row (ms)
     CANCEL_PX = 8 # pixel slop before hold is cancelled
 
     def __init__(self, list_widget: "QListWidget", get_avatar=None, parent=None):
@@ -101,6 +102,8 @@ class _DragDropFilter(QObject):
         self._press_pos = QPoint()
         self._press_row = -1
         self._username = ""
+        self._press_rows: list[int] = [] # rows to drag, the selection when the press landed on it
+        self._press_on_selection = False
 
         self._hold_timer = QTimer(self)
         self._hold_timer.setSingleShot(True)
@@ -108,6 +111,7 @@ class _DragDropFilter(QObject):
 
         self._dragging = False
         self._drag_row = -1
+        self._drag_rows: list[int] = []
         self._drop_row = -1 # insert-before index (0 = top)
 
         self._float_win: QFrame | None = None # floating window with username + avatar
@@ -140,20 +144,37 @@ class _DragDropFilter(QObject):
         username = item.data(Qt.ItemDataRole.UserRole)
         if not username:
             return False
+        if event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier):
+            return False  # Ctrl / Shift clicks only change the selection
         self._press_pos = event.globalPosition().toPoint()
         self._press_row = self._list.row(item)
         self._username = username
+        selected = sorted(
+            self._list.row(it) for it in self._list.selectedItems()
+            if it.data(Qt.ItemDataRole.UserRole)
+        )
+        self._press_on_selection = self._press_row in selected
+        self._press_rows = selected if self._press_on_selection else [self._press_row]
         self._hold_timer.start(self.HOLD_MS)
         return False
 
-    def _on_hold_confirmed(self):
+    def _start_drag(self) -> None:
+        self._hold_timer.stop()
         self._dragging = True
         self._drag_row = self._press_row
+        self._drag_rows = list(self._press_rows) or [self._press_row]
         self._drop_row = self._press_row
 
-        cursor_pos = QCursor.pos()
-        self._create_float(self._username, cursor_pos)
+        # keep every dragged account highlighted
+        self._list.clearSelection()
+        for row in self._drag_rows:
+            it = self._list.item(row)
+            if it is not None:
+                it.setSelected(True)
 
+        extra = len(self._drag_rows) - 1
+        label = self._username if extra <= 0 else f"{self._username}  +{extra} more"
+        self._create_float(label, QCursor.pos())
         if self._get_avatar:
             pix = self._get_avatar(self._username)
             if pix and not pix.isNull():
@@ -161,14 +182,21 @@ class _DragDropFilter(QObject):
 
         self._list.setCursor(Qt.CursorShape.ClosedHandCursor)
 
+    def _on_hold_confirmed(self):
+        self._start_drag()
+
     def _on_move(self, event) -> bool:
         gpos = event.globalPosition().toPoint()
 
         if not self._dragging:
-            if self._hold_timer.isActive() and not self._press_pos.isNull():
-                if (gpos - self._press_pos).manhattanLength() > self.CANCEL_PX:
-                    self._hold_timer.stop()
-            return False
+            if not self._hold_timer.isActive() or self._press_pos.isNull():
+                return False
+            if (gpos - self._press_pos).manhattanLength() <= self.CANCEL_PX:
+                return False
+            if not self._press_on_selection:
+                self._hold_timer.stop()  # a quick move on an unselected row selects, as before
+                return False
+            self._start_drag()
 
         if self._float_win: # Move floating window
             self._float_win.move(gpos.x() + 4, gpos.y() + 4)
@@ -190,14 +218,24 @@ class _DragDropFilter(QObject):
             self._float_win.hide()
         self._indicator.hide()
 
-        from_row = self._drag_row
+        rows = list(self._drag_rows)
         to_row = self._drop_row
+        if (event.globalPosition().toPoint() - self._press_pos).manhattanLength() <= self.CANCEL_PX:
+            # held a moment without moving: that was a click, select just that row
+            to_row = -1
+            item = self._list.item(self._press_row)
+            if item is not None:
+                self._list.clearSelection()
+                self._list.setCurrentItem(item)
+                item.setSelected(True)
 
         self._drag_row = -1
+        self._drag_rows = []
         self._drop_row = -1
 
-        if to_row >= 0 and from_row >= 0 and from_row != to_row:
-            self.reorder_requested.emit(from_row, to_row)
+        unchanged = len(rows) == 1 and to_row in (rows[0], rows[0] + 1)
+        if to_row >= 0 and rows and not unchanged:
+            self.reorder_requested.emit(rows, to_row)
 
         return True
 
@@ -294,6 +332,7 @@ class _DragDropFilter(QObject):
         self._hold_timer.stop()
         self._dragging = False
         self._drag_row = -1
+        self._drag_rows = []
         self._drop_row = -1
         self._list.unsetCursor()
         if self._float_win:
@@ -304,6 +343,154 @@ class _DragDropFilter(QObject):
 
     def cleanup(self):
         self.abort()
+
+
+class _NavDragFilter(QObject):
+    reorder_requested = Signal(str, object) # (dragged label, insert-before label or None for the end)
+    HOLD_MS = 350
+    CANCEL_PX = 8
+
+    def __init__(self, panel: QWidget, get_buttons, parent=None):
+        super().__init__(parent)
+        self._panel = panel
+        self._get_buttons = get_buttons # Callable[[], list[QPushButton]] in visible order
+        self._button: QPushButton | None = None
+        self._press_pos = QPoint()
+        self._press_on_current = False
+        self._dragging = False
+        self._before: str | None = None
+        self._float_win: QFrame | None = None
+
+        self._hold_timer = QTimer(self)
+        self._hold_timer.setSingleShot(True)
+        self._hold_timer.timeout.connect(self._start_drag)
+
+        self._indicator = QFrame(panel)
+        self._indicator.setFixedHeight(2)
+        theme_runtime.bind_style(self._indicator, f'background: {theme_styles.FG_ACCENT}; border: none;')
+        self._indicator.hide()
+
+    def eventFilter(self, obj, event):
+        if not isinstance(obj, QPushButton):
+            return False
+        t = event.type()
+        if t == QEvent.Type.MouseButtonPress:
+            return self._on_press(obj, event)
+        if t == QEvent.Type.MouseMove and obj is self._button:
+            return self._on_move(event)
+        if t == QEvent.Type.MouseButtonRelease and obj is self._button:
+            return self._on_release(event)
+        return False
+
+    def _on_press(self, button: QPushButton, event) -> bool:
+        if event.button() != Qt.MouseButton.LeftButton or event.modifiers() != Qt.KeyboardModifier.NoModifier:
+            return False
+        self._button = button
+        self._press_pos = event.globalPosition().toPoint()
+        self._press_on_current = button.isChecked()
+        self._hold_timer.start(self.HOLD_MS)
+        return False
+
+    def _start_drag(self) -> None:
+        self._hold_timer.stop()
+        button = self._button
+        if button is None or self._dragging:
+            return
+        self._dragging = True
+        self._before = None
+        button.setDown(False)
+        button.setCursor(Qt.CursorShape.ClosedHandCursor)
+        self._create_float(button, QCursor.pos())
+
+    def _on_move(self, event) -> bool:
+        gpos = event.globalPosition().toPoint()
+        if not self._dragging:
+            if not self._hold_timer.isActive():
+                return False
+            if (gpos - self._press_pos).manhattanLength() <= self.CANCEL_PX:
+                return False
+            if not self._press_on_current:
+                self._hold_timer.stop()  # moved before the hold finished, stay a normal button press
+                return False
+            self._start_drag()
+        if self._float_win:
+            self._float_win.move(gpos.x() + 4, gpos.y() + 4)
+        self._before = self._compute_before(gpos)
+        self._show_indicator(self._before)
+        return True
+
+    def _on_release(self, event) -> bool:
+        self._hold_timer.stop()
+        button = self._button
+        if not self._dragging:
+            return False
+        moved = (event.globalPosition().toPoint() - self._press_pos).manhattanLength() > self.CANCEL_PX
+        before = self._before
+        self.abort()
+        if button is not None:
+            if not moved:
+                button.click()  # held still: that was a click
+            else:
+                self.reorder_requested.emit(button.text(), before)
+        return True
+
+    def _compute_before(self, gpos: QPoint) -> str | None:
+        for b in self._get_buttons():
+            top = b.mapToGlobal(QPoint(0, 0)).y()
+            if gpos.y() < top + b.height() // 2:
+                return b.text()
+        return None
+
+    def _show_indicator(self, before: str | None) -> None:
+        buttons = self._get_buttons()
+        if not buttons:
+            self._indicator.hide()
+            return
+        target = next((b for b in buttons if b.text() == before), None)
+        ref = target or buttons[-1]
+        pos = ref.mapTo(self._panel, QPoint(0, 0))
+        y = pos.y() - 6 if target is not None else pos.y() + ref.height() + 4
+        self._indicator.setGeometry(pos.x(), y, ref.width(), 2)
+        self._indicator.raise_()
+        self._indicator.show()
+
+    def _create_float(self, button: QPushButton, initial_pos: QPoint) -> None:
+        win = QFrame(
+            None,
+            Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint,
+        )
+        win.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        theme_runtime.bind_style(win, f"""
+            QFrame {{ background: {theme_styles.PRESSED}; border: 1px solid {theme_styles.HOVER}; border-radius: 6px; }}
+            QLabel {{ background: transparent; color: {theme_styles.TEXT}; }}
+            """)
+        h = QHBoxLayout(win)
+        h.setContentsMargins(8, 6, 12, 6)
+        h.setSpacing(8)
+        icon_lbl = QLabel()
+        icon_lbl.setPixmap(button.icon().pixmap(icons.ICON_SIZE, icons.ICON_SIZE))
+        h.addWidget(icon_lbl)
+        name = QLabel(button.text())
+        theme_runtime.bind_style(name, 'font-size: 12px; font-weight: 600;')
+        h.addWidget(name)
+        win.adjustSize()
+        win.move(initial_pos.x() + 4, initial_pos.y() + 4)
+        self._float_win = win
+        win.show()
+
+    def abort(self) -> None:
+        self._hold_timer.stop()
+        self._dragging = False
+        if self._button is not None:
+            self._button.unsetCursor()
+            self._button.setDown(False)
+        self._button = None
+        self._before = None
+        if self._float_win:
+            self._float_win.hide()
+            self._float_win.deleteLater()
+            self._float_win = None
+        self._indicator.hide()
 
 
 class _ActionComboBox(QComboBox):
@@ -357,7 +544,7 @@ class _Bridge(QObject):
     join_place_resolved = Signal(object) # dict payload from Place ID resolution worker
     recent_game_saved = Signal() # a recent-game entry was written and needs a list refresh
     headless_update = Signal(object) # list[dict] of running Roblox processes from Headless Manager scan
-    headless_avatar_ready = Signal(int, object) # (pid, image_bytes) from Headless Manager avatar worker
+    headless_avatar_ready = Signal(object, object) # (row key, image_bytes) from Headless Manager avatar worker
     roblox_settings_loaded = Signal(object) # OperationResult from Roblox settings load
     roblox_settings_applied = Signal(object) # OperationResult from Roblox settings apply
     roblox_settings_auto_applied = Signal(object) # OperationResult from Roblox settings Auto Apply
@@ -983,7 +1170,9 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             3: "Multi Roblox",
             4: "Settings",
             5: "Console",
-            6: "Donations",
+            # 6 was Donations, it now lives in Settings
+            # 7 is the encryption setup panel, which is not a detachable page
+            8: "Headless Manager",
         }
         self._window_grid_hotkey_registered = False
         self._window_grid_hotkey_hwnd = 0
@@ -1080,8 +1269,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._ar_list: QListWidget | None = None
         self._headless_manager: headless_manager_mod.HeadlessManager | None = None
         self._headless_latest_rows: list[dict] = []
-        self._headless_avatar_labels: dict[int, QLabel] = {}
-        self._headless_status_labels: dict[int, QLabel] = {}
+        self._headless_avatar_labels: dict[str, QLabel] = {}
 
         # WebSocket server
         self._ws_server: ws_mod.WebSocketServer | None = ws_mod.WebSocketServer(
@@ -1117,7 +1305,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 b.hide()
             self._setup_nav_btn.show()
             self._setup_nav_btn.setChecked(True)
-            self._page_stack.setCurrentIndex(7)
+            self._page_stack.setCurrentWidget(self._setup_panel)
 
         self._bridge.game_name_ready.connect(self._game_name_label.setText)
 
@@ -1203,7 +1391,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._lazy_page_builders = {
             4: self._build_settings_panel,
             5: self._build_console_panel,
-            6: self._build_donations_panel,
+            8: self._build_headless_panel,
         }
 
         for index, page_name in self._page_names.items():
@@ -1228,7 +1416,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._page_hosts[1].set_page(self._build_auto_rejoin_panel())
         self._page_hosts[2].set_page(self._build_anti_afk_panel())
         self._page_hosts[3].set_page(self._build_multi_roblox_panel())
-        self._page_stack.addWidget(self._build_setup_panel()) # idx 7
+        self._setup_panel = self._build_setup_panel()
+        self._page_stack.addWidget(self._setup_panel)
 
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
@@ -1242,8 +1431,11 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
     def _show_page(self, index: int) -> None:
         self._ensure_page_built(index)
-        changed = self._page_stack.currentIndex() != index
-        self._page_stack.setCurrentIndex(index)
+        if index == 8 and hasattr(self, "_headless_list"):
+            self._refresh_headless_list(self._headless_latest_rows)
+        host = self._page_hosts[index]
+        changed = self._page_stack.currentWidget() is not host
+        self._page_stack.setCurrentWidget(host)
         if changed:
             motion.fade_in(self._page_stack.currentWidget(), enabled=self._animations_on)
         if index in self._detached_windows:
@@ -1257,12 +1449,12 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 self._page_hosts[index].set_page(page)
                 self._built_pages.add(index)
                 if index == 4:
-                    if hasattr(self, "_headless_list"):
-                        self._refresh_headless_list(self._headless_latest_rows)
                     self._start_chromium_status_check()
                     self._load_roblox_settings(show_error=False)
                 elif index == 5:
                     self._drain_console_queue()
+                elif index == 8:
+                    self._refresh_headless_list(self._headless_latest_rows)
 
     def _show_page_context_menu(self, index: int, global_pos: QPoint) -> None:
         menu = QMenu(self)
@@ -1277,8 +1469,95 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             return
 
         open_action = menu.addAction("Open in New Window")
-        if menu.exec(global_pos) == open_action:
+        menu.addSeparator()
+        label = next((n for n, i in self._NAV_PAGES.items() if i == index), None)
+        hide_action = menu.addAction(f"Hide {label}") if label else None
+        if hide_action is not None:
+            hide_action.setEnabled(len(self._nav_order) - len(self._nav_hidden) > 1)
+        show_actions = self._add_show_category_menu(menu)
+        default_action = self._add_nav_default_action(menu)
+        chosen = menu.exec(global_pos)
+        if chosen == open_action:
             self._detach_page(index)
+        elif hide_action is not None and chosen == hide_action:
+            self._set_nav_layout(self._nav_order, self._nav_hidden | {label})
+        elif chosen in show_actions:
+            self._set_nav_layout(self._nav_order, self._nav_hidden - show_actions[chosen])
+        elif chosen == default_action:
+            self._set_nav_layout(category_layout.DEFAULT_ORDER, set())
+
+    def _exec_nav_menu(self, menu: QMenu, global_pos: QPoint):
+        return menu.exec(global_pos)
+
+    def _nav_is_default(self) -> bool:
+        return list(self._nav_order) == list(category_layout.DEFAULT_ORDER) and not self._nav_hidden
+
+    def _add_nav_default_action(self, menu: QMenu):
+        menu.addSeparator()
+        action = menu.addAction("Set to Default")
+        action.setToolTip("Restore the original category order and show every category")
+        action.setEnabled(not self._nav_is_default())
+        return action
+
+    def _add_show_category_menu(self, menu: QMenu) -> dict:
+        hidden = [n for n in self._nav_order if n in self._nav_hidden]
+        if not hidden:
+            return {}
+        show_menu = menu.addMenu("Show Category")
+        show_actions = {show_menu.addAction(name): {name} for name in hidden}
+        if len(hidden) > 1:
+            show_menu.addSeparator()
+            show_actions[show_menu.addAction("Show All")] = set(hidden)
+        return show_actions
+
+    def _show_nav_panel_menu(self, global_pos: QPoint) -> None:
+        if getattr(self, "_setup_needed", False):
+            return
+        menu = QMenu(self)
+        show_actions = self._add_show_category_menu(menu)
+        default_action = self._add_nav_default_action(menu)
+        chosen = self._exec_nav_menu(menu, global_pos)
+        if chosen in show_actions:
+            self._set_nav_layout(self._nav_order, self._nav_hidden - show_actions[chosen])
+        elif chosen == default_action:
+            self._set_nav_layout(category_layout.DEFAULT_ORDER, set())
+
+    def _visible_nav_buttons(self) -> list[QPushButton]:
+        return [
+            self._nav_btns_by_label[n] for n in self._nav_order
+            if n not in self._nav_hidden and self._nav_btns_by_label[n].isVisible()
+        ]
+
+    def _on_nav_reorder(self, label: str, before) -> None:
+        visible = [n for n in self._nav_order if n not in self._nav_hidden]
+        new_order = account_order.move_account(self._nav_order, label, before, visible)
+        if new_order != self._nav_order:
+            self._set_nav_layout(new_order, self._nav_hidden)
+
+    def _set_nav_layout(self, order, hidden) -> None:
+        values = category_layout.to_settings(order, hidden)
+        for key, value in values.items():
+            actions.save_ui_setting(key, value)
+        self._nav_order, self._nav_hidden = category_layout.load(values)
+        self._apply_nav_layout()
+        print("[INFO] Category layout saved.")
+
+    def _apply_nav_layout(self) -> None:
+        lay = self._nav_btn_lay
+        for btn in self._normal_nav_btns:
+            lay.removeWidget(btn)
+        for name in self._nav_order:
+            lay.addWidget(self._nav_btns_by_label[name])
+        if getattr(self, "_setup_needed", False):
+            return  # every category stays hidden until encryption setup is done
+        for name, btn in self._nav_btns_by_label.items():
+            btn.setVisible(name not in self._nav_hidden)
+        current = next((b for b in self._normal_nav_btns if b.isChecked()), None)
+        if current is not None and current.text() in self._nav_hidden:
+            first = next(n for n in self._nav_order if n not in self._nav_hidden)
+            self._nav_btns_by_label[first].setChecked(True)
+            if hasattr(self, "_page_hosts"):
+                self._show_page(self._NAV_PAGES[first])
 
     def _detach_page(self, index: int) -> None:
         if index not in self._page_hosts:
@@ -1480,65 +1759,75 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         super().mouseReleaseEvent(event)
 
     # Left nav panel
+    _NAV_PAGES = {
+        "Accounts": 0,
+        "Auto-Rejoin": 1,
+        "Anti AFK": 2,
+        "Multi Roblox": 3,
+        "Headless Manager": 8,
+        "Settings": 4,
+        "Console": 5,
+    }
+    _NAV_ICONS = {
+        "Accounts": "accounts", "Auto-Rejoin": "refresh", "Anti AFK": "clock",
+        "Multi Roblox": "windows", "Headless Manager": "eye-off",
+        "Settings": "sliders", "Console": "terminal",
+    }
+
     def _build_nav_panel(self) -> QFrame:
         panel = QFrame()
         panel.setObjectName("navPanel")
         panel.setFixedWidth(122)
+        panel.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        panel.customContextMenuRequested.connect(
+            lambda pos: self._show_nav_panel_menu(panel.mapToGlobal(pos))
+        )
 
         lay = QVBoxLayout(panel)
         lay.setContentsMargins(8, 12, 8, 12)
         lay.setSpacing(10)
 
-        _NAV_PAGES = {
-            "Accounts":    0,
-            "Auto-Rejoin": 1,
-            "Anti AFK":    2,
-            "Multi Roblox":3,
-            "Settings":    4,
-            "Console":     5,
-            "Donations":   6,
-        }
+        # category buttons live in their own layout so they can be reordered
+        self._nav_btn_lay = QVBoxLayout()
+        self._nav_btn_lay.setContentsMargins(0, 0, 0, 0)
+        self._nav_btn_lay.setSpacing(10)
+        lay.addLayout(self._nav_btn_lay)
 
         self._normal_nav_btns: list[QPushButton] = []
-        _nav_icons = {
-            "Accounts": "accounts", "Auto-Rejoin": "refresh", "Anti AFK": "clock",
-            "Multi Roblox": "windows", "Settings": "sliders", "Console": "terminal",
-            "Donations": "heart",
-        }
+        self._nav_btns_by_label: dict[str, QPushButton] = {}
+        self._nav_drag = _NavDragFilter(panel, self._visible_nav_buttons, parent=self)
+        self._nav_drag.reorder_requested.connect(self._on_nav_reorder)
 
-        for label, checked in [
-            ("Accounts", True),
-            ("Auto-Rejoin", False),
-            ("Anti AFK", False),
-            ("Multi Roblox", False),
-            ("Settings", False),
-            ("Console", False),
-            ("Donations", False),
-        ]:
+        for label in category_layout.DEFAULT_ORDER:
             btn = QPushButton(label)
             btn.setObjectName("navTab")
             btn.setCheckable(True)
             btn.setAutoExclusive(True)
-            btn.setChecked(checked)
-            theme_runtime.bind_icon(btn, _nav_icons[label])
-            if label in _NAV_PAGES:
-                page_idx = _NAV_PAGES[label]
-                btn.clicked.connect(
-                    lambda _=False, idx=page_idx: self._show_page(idx)
-                )
-                btn.setToolTip("Right-click for window options")
-                btn.setContextMenuPolicy(
-                    Qt.ContextMenuPolicy.CustomContextMenu
-                )
-                btn.customContextMenuRequested.connect(
-                    lambda pos, button=btn, idx=page_idx:
-                    self._show_page_context_menu(
-                        idx,
-                        button.mapToGlobal(pos),
-                    )
-                )
-            lay.addWidget(btn)
+            btn.setChecked(label == "Accounts")
+            theme_runtime.bind_icon(btn, self._NAV_ICONS[label])
+            page_idx = self._NAV_PAGES[label]
+            btn.clicked.connect(lambda _=False, idx=page_idx: self._show_page(idx))
+            btn.setToolTip("Hold and drag to reorder, right-click for options")
+            btn.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            btn.customContextMenuRequested.connect(
+                lambda pos, button=btn, idx=page_idx:
+                self._show_page_context_menu(idx, button.mapToGlobal(pos))
+            )
+            self._nav_btn_lay.addWidget(btn)
             self._normal_nav_btns.append(btn)
+            self._nav_btns_by_label[label] = btn
+            btn.installEventFilter(self._nav_drag)
+
+        # widen the panel so the longest label fits even when bold (checked)
+        nav_font = QFont("Segoe UI")
+        nav_font.setPixelSize(12)
+        nav_font.setBold(True)
+        metrics = QFontMetrics(nav_font)
+        widest = max(metrics.horizontalAdvance(b.text()) for b in self._normal_nav_btns)
+        panel.setFixedWidth(max(122, widest + icons.ICON_SIZE + 8 + 18 + 16 + 6))
+
+        self._nav_order, self._nav_hidden = category_layout.load(actions.load_ui_settings())
+        self._apply_nav_layout()
 
         # Setup nav button
         self._setup_nav_btn = QPushButton("Setup")
@@ -1548,7 +1837,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         self._setup_nav_btn.setAutoExclusive(True)
         self._setup_nav_btn.setChecked(False)
         self._setup_nav_btn.clicked.connect(
-            lambda: self._page_stack.setCurrentIndex(7)
+            lambda: self._page_stack.setCurrentWidget(self._setup_panel)
         )
         self._setup_nav_btn.hide() # shown when setup needed (hidden by default)
         lay.addWidget(self._setup_nav_btn)
@@ -1760,11 +2049,17 @@ class AccountManagerUIQt(QMainWindow): # Main Window
     def _on_setup_complete(self):
         self._update_encryption_badge()
         self._setup_nav_btn.hide()
-        for b in self._normal_nav_btns:
-            b.show()
-        self._normal_nav_btns[0].setChecked(True) # Accounts
-        self._page_stack.setCurrentIndex(0)
         self._setup_needed = False
+        if hasattr(self, "_nav_btns_by_label"):
+            self._apply_nav_layout()
+            first = next(n for n in self._nav_order if n not in self._nav_hidden)
+            self._nav_btns_by_label[first].setChecked(True)
+            self._show_page(self._NAV_PAGES[first])
+        else:
+            for b in self._normal_nav_btns:
+                b.show()
+            self._normal_nav_btns[0].setChecked(True) # Accounts
+            self._page_stack.setCurrentIndex(0)
 
     @staticmethod
     def _make_split_button(label: str, icon_name: str, *, primary: bool = False) -> QToolButton:
@@ -1953,6 +2248,80 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         bottom.addWidget(add_btn, 1)
         bottom.addWidget(start_all_btn)
         bottom.addWidget(stop_all_btn)
+        lay.addLayout(bottom)
+        return panel
+
+    def _build_headless_panel(self) -> QFrame: # Headless Manager
+        panel = QFrame()
+        panel.setObjectName("centerPanel")
+
+        lay = QVBoxLayout(panel)
+        lay.setContentsMargins(10, 10, 10, 10)
+        lay.setSpacing(8)
+
+        hdr = QHBoxLayout()
+        hdr.setContentsMargins(0, 0, 0, 0)
+        ttl = QLabel("Headless Manager")
+        ttl.setObjectName("sectionTitle")
+        hdr.addWidget(ttl)
+        hdr.addStretch(1)
+        hint = QLabel("Right-click for actions")
+        theme_runtime.bind_style(hint, f'color: {theme_styles.MUTED}; font-size: 9px;')
+        hdr.addWidget(hint)
+        lay.addLayout(hdr)
+
+        desc = QLabel(
+            "Hide Roblox windows while the clients keep running. "
+            "Auto Hide accounts are hidden every time they open, even after Auto-Rejoin."
+        )
+        desc.setWordWrap(True)
+        theme_runtime.bind_style(desc, f'color: {theme_styles.MUTED}; font-size: 11px;')
+        lay.addWidget(desc)
+
+        S = actions.load_ui_settings()
+        self._headless_enable_chk = QCheckBox("Enable Headless Manager")
+        self._headless_enable_chk.setChecked(bool(S.get("headless_manager_enabled", False)))
+        self._headless_enable_chk.setToolTip(
+            "Scan for running Roblox clients so their windows can be hidden or shown.\n"
+            "Turning it off shows every hidden window again."
+        )
+        self._headless_enable_chk.toggled.connect(self._on_headless_enable_toggled)
+        lay.addWidget(self._headless_enable_chk)
+
+        self._headless_list = QListWidget()
+        self._headless_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self._headless_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._headless_list.customContextMenuRequested.connect(self._headless_on_context_menu)
+        lay.addWidget(self._headless_list, 1)
+
+        bottom = QHBoxLayout()
+        bottom.setContentsMargins(0, 0, 0, 0)
+        bottom.setSpacing(6)
+        add_btn = QPushButton("Add Auto Hide Account")
+        add_btn.setToolTip("Choose saved accounts whose windows are hidden every time they open")
+        theme_runtime.bind_style(add_btn, f'QPushButton {{ text-align: center; color: {theme_styles.TEXT}; }}')
+        add_btn.clicked.connect(self._headless_on_add_auto_hide)
+        bottom.addWidget(add_btn, 1)
+        bottom.addSpacing(10)
+        interval_lbl = QLabel("Scan Interval")
+        interval_tip = (
+            "How often the Headless Manager looks for new Roblox windows.\n"
+            "A longer interval uses less CPU but notices new clients later."
+        )
+        interval_lbl.setToolTip(interval_tip)
+        bottom.addWidget(interval_lbl)
+        self._headless_interval_spin = QSpinBox()
+        self._headless_interval_spin.setRange(
+            int(headless_manager_mod.SCAN_INTERVAL_MIN),
+            int(headless_manager_mod.SCAN_INTERVAL_MAX),
+        )
+        self._headless_interval_spin.setValue(round(headless_manager_mod.get_scan_interval(S)))
+        self._headless_interval_spin.setSuffix(" s")
+        self._headless_interval_spin.setFixedWidth(80)
+        self._headless_interval_spin.setToolTip(interval_tip)
+        self._headless_interval_spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+        self._headless_interval_spin.valueChanged.connect(self._on_sett_headless_interval)
+        bottom.addWidget(self._headless_interval_spin)
         lay.addLayout(bottom)
         return panel
 
@@ -2752,7 +3121,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         content_stack = QStackedWidget()
         theme_runtime.bind_style(content_stack, 'background: transparent;')
 
-        CATEGORIES = ["General", "Roblox", "Themes", "Misc", "Developer"]
+        CATEGORIES = ["General", "Roblox", "Themes", "Misc", "Developer", "Donations"]
         cat_buttons: list[QPushButton] = []
 
         def _switch_cat(idx: int):
@@ -3373,52 +3742,6 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         )
         f.addWidget(self._sett_roblox_downloader_btn)
 
-        headless_hdr = QHBoxLayout()
-        headless_hdr.setContentsMargins(0, 0, 0, 0)
-        headless_hdr.addWidget(_sec("HEADLESS MANAGER"))
-        headless_hdr.addStretch(1)
-        f.addLayout(headless_hdr)
-
-        self._sett_headless_chk = _chk(
-            "headless_manager_enabled", "Enable Headless Manager",
-            "Lists every running Roblox process so you can hide or show\n"
-            "its window on demand.",
-            on_change=self._on_sett_headless_manager,
-        )
-        f.addWidget(self._sett_headless_chk)
-
-        headless_interval_row = QHBoxLayout()
-        headless_interval_row.setContentsMargins(0, 0, 0, 0)
-        headless_interval_label = QLabel("Scan Interval")
-        headless_interval_label.setToolTip(
-            "How often the Headless Manager looks for new Roblox windows.\n"
-            "A longer interval uses less CPU but notices new clients later."
-        )
-        headless_interval_row.addWidget(headless_interval_label)
-        headless_interval_row.addStretch(1)
-        self._sett_headless_interval_spin = QSpinBox()
-        self._sett_headless_interval_spin.setRange(
-            int(headless_manager_mod.SCAN_INTERVAL_MIN),
-            int(headless_manager_mod.SCAN_INTERVAL_MAX),
-        )
-        self._sett_headless_interval_spin.setValue(
-            round(headless_manager_mod.get_scan_interval(S))
-        )
-        self._sett_headless_interval_spin.setSuffix(" s")
-        self._sett_headless_interval_spin.setFixedWidth(80)
-        self._sett_headless_interval_spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
-        self._sett_headless_interval_spin.valueChanged.connect(self._on_sett_headless_interval)
-        headless_interval_row.addWidget(self._sett_headless_interval_spin)
-        f.addLayout(headless_interval_row)
-
-        self._headless_list = QListWidget()
-        self._headless_list.setFixedHeight(160)
-        self._headless_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self._headless_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self._headless_list.customContextMenuRequested.connect(self._headless_on_context_menu)
-        f.addWidget(self._headless_list)
-        self._refresh_headless_list([])
-
         f.addWidget(_sec("ROBLOX SETTINGS"))
         self._roblox_settings_config = roblox_settings_mod.get_customization_config(
             settings=S
@@ -3745,6 +4068,9 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         f.addWidget(ws_docs_btn)
 
         f.addStretch(1)
+
+        # Donations (Page 6)
+        content_stack.addWidget(self._build_donations_panel())
 
         return panel
 
@@ -4382,6 +4708,10 @@ class AccountManagerUIQt(QMainWindow): # Main Window
     _HM_HIDDEN_COLOR = '@RAM_SUCCESS@'
     _HM_SHOWN_COLOR = '@RAM_ERROR@'
 
+    def _on_headless_enable_toggled(self, enabled: bool) -> None:
+        actions.save_ui_setting("headless_manager_enabled", bool(enabled))
+        self._on_sett_headless_manager(enabled)
+
     def _on_sett_headless_manager(self, enabled: bool):
         if enabled:
             self._start_headless_manager()
@@ -4405,6 +4735,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         )
         self._headless_manager.start()
         print("[INFO] Headless Manager started.")
+        if hasattr(self, "_headless_list"):
+            self._refresh_headless_list([])
 
     def _stop_headless_manager(self) -> None:
         if self._headless_manager is None:
@@ -4416,41 +4748,68 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             self._refresh_headless_list([])
         print("[INFO] Headless Manager stopped, Roblox windows restored.")
 
-    def _set_headless_auto_hide(self, usernames: list[str], enabled: bool) -> None:
+    def _set_headless_auto_hide(self, usernames: list[str], enabled: bool, notify: bool = True) -> None:
         current = headless_manager_mod.get_auto_hide(actions.load_ui_settings())
         updated = headless_manager_mod.set_auto_hide_value(current, usernames, enabled)
         actions.save_ui_setting(headless_manager_mod.AUTO_HIDE_SETTING, updated)
         names = ", ".join(usernames)
         print(f"[INFO] Auto Hide {'on' if enabled else 'off'} for {names}.")
-        if self._headless_manager is not None:
-            self._headless_manager.set_auto_hide(updated)
+        manager = self._headless_manager
+        if manager is not None:
+            manager.set_auto_hide(updated)
             if enabled:
-                self._headless_manager.rescan_now()
-            if hasattr(self, "_headless_list"):
-                self._refresh_headless_list(self._headless_latest_rows)
-        elif enabled:
-            QMessageBox.information(
+                hidden = set(manager.hide_accounts_now(usernames))
+                for row in self._headless_latest_rows:
+                    if row.get("pid") in hidden:
+                        row["hidden"] = True
+                if hidden:
+                    print(f"[INFO] Hid {len(hidden)} running Roblox window(s) now.")
+                # also catches clients the last scan had not matched to an account yet
+                manager.rescan_now()
+        elif enabled and notify:
+            reply = QMessageBox.question(
                 self,
                 "Headless Manager Is Off",
-                "Auto Hide is saved, but it only works while the Headless Manager is on.\n\n"
-                "Turn it on under Settings > Roblox.",
+                "Auto Hide is saved, but windows are only hidden while the Headless Manager is on.\n\n"
+                "Turn on the Headless Manager now?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
             )
+            if reply == QMessageBox.StandardButton.Yes:
+                self._enable_headless_manager()
+        if hasattr(self, "_headless_list"):
+            self._refresh_headless_list(self._headless_latest_rows)
 
-    def _headless_selected_pid(self) -> int | None:
-        item = self._headless_list.currentItem() if self._headless_list else None
-        if item is None:
-            return None
-        return item.data(Qt.ItemDataRole.UserRole)
+    def _enable_headless_manager(self) -> None:
+        chk = getattr(self, "_headless_enable_chk", None)
+        if chk is not None:
+            chk.setChecked(True)  # saves the setting and starts the manager
+        else:
+            actions.save_ui_setting("headless_manager_enabled", True)
+            self._start_headless_manager()
+
+    def _headless_on_add_auto_hide(self) -> None:
+        current = headless_manager_mod.get_auto_hide(actions.load_ui_settings())
+        dialog = _HeadlessAutoHideAddDialog(self.manager, current, self)
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted and dialog.selected_accounts:
+                self._set_headless_auto_hide(dialog.selected_accounts, True)
+        finally:
+            dialog.deleteLater()
+
+    def _headless_selected_rows(self) -> list[dict]:
+        lst = getattr(self, "_headless_list", None)
+        if not lst:
+            return []
+        rows = []
+        for it in lst.selectedItems():
+            data = it.data(Qt.ItemDataRole.UserRole)
+            if isinstance(data, dict):
+                rows.append(data)
+        return rows
 
     def _headless_selected_pids(self) -> list[int]:
-        if not self._headless_list:
-            return []
-        pids = []
-        for it in self._headless_list.selectedItems():
-            pid = it.data(Qt.ItemDataRole.UserRole)
-            if pid:
-                pids.append(pid)
-        return pids
+        return [r["pid"] for r in self._headless_selected_rows() if r.get("pid")]
 
     def _on_headless_update(self, rows: list[dict]):
         if self._headless_manager is None:
@@ -4459,34 +4818,73 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         if hasattr(self, "_headless_list"):
             self._refresh_headless_list(rows)
 
-    def _refresh_headless_list(self, rows: list[dict]):
-        cur = self._headless_selected_pid()
-        selected = set(self._headless_selected_pids())
-        self._headless_list.clear()
+    def _headless_build_rows(self, running: list[dict], auto_hide=None) -> list[dict]:
+        accounts = getattr(getattr(self, "manager", None), "accounts", None)
+        accounts = accounts if isinstance(accounts, dict) else {}
+        auto = {str(n).lower(): str(n) for n in (auto_hide or ())}
+        by_name: dict[str, list[dict]] = {}
+        for r in running:
+            by_name.setdefault(str(r.get("username", "")).lower(), []).append(r)
+
+        rows: list[dict] = []
+
+        def _add(name: str, user_id: str) -> None:
+            clients = by_name.pop(name.lower(), [])
+            if not clients:
+                rows.append({"key": f"acct:{name}", "pid": None, "username": name,
+                             "user_id": user_id, "hidden": False})
+            for r in clients:
+                rows.append({"key": f"pid:{r['pid']}", "pid": r["pid"], "username": name,
+                             "user_id": str(r.get("user_id") or user_id), "hidden": bool(r.get("hidden"))})
+
+        for name, data in list(accounts.items()):
+            if name.lower() in auto or name.lower() in by_name:
+                auto.pop(name.lower(), None)
+                _add(name, str(data.get("user_id") or "") if isinstance(data, dict) else "")
+        for name in sorted(auto.values(), key=str.lower):
+            # Auto Hide account that is not saved in RAM
+            _add(name, "")
+        for clients in list(by_name.values()):
+            for r in clients:
+                rows.append({"key": f"pid:{r['pid']}", "pid": r["pid"], "username": r.get("username", ""),
+                             "user_id": str(r.get("user_id") or ""), "hidden": bool(r.get("hidden"))})
+        return rows
+
+    def _refresh_headless_list(self, running: list[dict]):
+        lst = self._headless_list
+        selected = {r.get("key") for r in self._headless_selected_rows()}
+        cur_item = lst.currentItem()
+        cur_data = cur_item.data(Qt.ItemDataRole.UserRole) if cur_item else None
+        cur_key = cur_data.get("key") if isinstance(cur_data, dict) else None
+        scroll_value = lst.verticalScrollBar().value()
+        lst.clear()
         self._headless_avatar_labels.clear()
-        self._headless_status_labels.clear()
+
+        manager = self._headless_manager
+        auto_names = headless_manager_mod.get_auto_hide(actions.load_ui_settings())
+        auto_saved = {n.lower() for n in auto_names}
+        rows = self._headless_build_rows(running if manager is not None else [], auto_names)
+
+        if not rows:
+            empty = QListWidgetItem(
+                "No Auto Hide accounts or running clients, press Add Auto Hide Account."
+                if manager is not None else
+                "No Auto Hide accounts, press Add Auto Hide Account."
+            )
+            theme_runtime.bind_foreground(empty, 'MUTED')
+            empty.setFlags(empty.flags() & ~Qt.ItemFlag.ItemIsSelectable)
+            lst.addItem(empty)
+            return
 
         AV = avatars.AVATAR_SIZE
         ITEM_H = AV + 6
 
-        if not rows:
-            empty = QListWidgetItem(
-                "No Roblox processes found." if self._headless_manager else
-                "Headless Manager is disabled."
-            )
-            theme_runtime.bind_foreground(empty, 'MUTED')
-            empty.setFlags(empty.flags() & ~Qt.ItemFlag.ItemIsSelectable)
-            self._headless_list.addItem(empty)
-            return
-
         for row_data in rows:
-            pid = row_data["pid"]
             username = row_data["username"]
-            hidden = row_data["hidden"]
-
+            pid = row_data["pid"]
             item = QListWidgetItem("")
             item.setSizeHint(QSize(0, ITEM_H))
-            item.setData(Qt.ItemDataRole.UserRole, pid)
+            item.setData(Qt.ItemDataRole.UserRole, row_data)
 
             row = QWidget()
             row_lay = QHBoxLayout(row)
@@ -4498,7 +4896,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             av_lbl.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignHCenter)
             theme_runtime.bind_placeholder(av_lbl, AV)
             row_lay.addWidget(av_lbl)
-            self._headless_avatar_labels[pid] = av_lbl
+            self._headless_avatar_labels[row_data["key"]] = av_lbl
 
             name_lbl = QLabel(username)
             name_lbl.setObjectName("accountName")
@@ -4510,113 +4908,120 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             sep.setAlignment(Qt.AlignmentFlag.AlignVCenter)
             row_lay.addWidget(sep)
 
-            status_str = "hidden" if hidden else "shown"
-            if self._headless_is_auto(username):
-                status_str += ", auto"
-            status_color = self._HM_HIDDEN_COLOR if hidden else self._HM_SHOWN_COLOR
+            if manager is None:
+                status_str, status_color = "off", theme_styles.MUTED
+                status_tip = "Turn on Enable Headless Manager to hide or show this window."
+            elif pid is None:
+                status_str, status_color = "not running", theme_styles.MUTED
+                status_tip = "No Roblox client was found for this account."
+            elif row_data["hidden"]:
+                status_str, status_color = "hidden", self._HM_HIDDEN_COLOR
+                status_tip = f"Window hidden (PID {pid})"
+            else:
+                status_str, status_color = "shown", self._HM_SHOWN_COLOR
+                status_tip = f"Window shown (PID {pid})"
             status_lbl = QLabel(status_str)
+            status_lbl.setToolTip(status_tip)
             status_lbl.setAlignment(Qt.AlignmentFlag.AlignVCenter)
             theme_runtime.bind_style(status_lbl, f'color: {status_color}; font-size: 10px;')
             row_lay.addWidget(status_lbl)
-            self._headless_status_labels[pid] = status_lbl
 
             row_lay.addStretch(1)
 
-            row.setFixedHeight(ITEM_H)
-            self._headless_list.addItem(item)
-            self._headless_list.setItemWidget(item, row)
+            if username.lower() in auto_saved:
+                auto_lbl = QLabel("Auto Hide")
+                auto_lbl.setToolTip("This account's window is hidden every time it opens.")
+                auto_lbl.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight)
+                theme_runtime.bind_style(auto_lbl, f'color: {theme_styles.NOTE}; font-size: 10px;')
+                row_lay.addWidget(auto_lbl)
 
-        for i in range(self._headless_list.count()):
-            it = self._headless_list.item(i)
-            pid = it.data(Qt.ItemDataRole.UserRole) if it else None
-            if pid in selected:
+            row.setFixedHeight(ITEM_H)
+            lst.addItem(item)
+            lst.setItemWidget(item, row)
+
+        for i in range(lst.count()):
+            it = lst.item(i)
+            data = it.data(Qt.ItemDataRole.UserRole) if it else None
+            key = data.get("key") if isinstance(data, dict) else None
+            if key and key == cur_key:
+                lst.setCurrentItem(it)
+            if key in selected:
                 it.setSelected(True)
-            if cur and pid == cur:
-                self._headless_list.setCurrentItem(it)
+        lst.verticalScrollBar().setValue(scroll_value)
 
         self._headless_load_avatars_async(rows)
 
     def _headless_load_avatars_async(self, rows: list[dict]):
-        by_pid = {r["pid"]: r for r in rows}
-        for pid, label in list(self._headless_avatar_labels.items()):
-            row_data = by_pid.get(pid)
-            if not row_data:
-                continue
+        for row_data in rows:
+            key = row_data["key"]
             user_id = row_data.get("user_id")
-            username = row_data.get("username")
-            if not user_id:
+            if key not in self._headless_avatar_labels or not user_id or user_id == "0":
                 continue
             avatars.fetch_avatar_async(
-                user_id, username,
-                on_done=lambda u, b, p=pid: self._bridge.headless_avatar_ready.emit(p, b),
+                user_id, row_data.get("username"),
+                on_done=lambda u, b, k=key: self._bridge.headless_avatar_ready.emit(k, b),
             )
 
-    def _on_headless_avatar_ready(self, pid: int, img_bytes: object):
+    def _on_headless_avatar_ready(self, key: str, img_bytes: object):
         try:
             pix = self._make_circular_pixmap(bytes(img_bytes), avatars.AVATAR_SIZE)
             if pix.isNull():
                 return
-            lbl = self._headless_avatar_labels.get(pid)
+            lbl = self._headless_avatar_labels.get(key)
             if lbl is not None:
                 lbl.setPixmap(pix)
         except Exception:
             pass
 
-    def _headless_is_auto(self, username: str | None) -> bool:
-        manager = self._headless_manager
-        return bool(manager is not None and manager.is_auto_hide(username))
-
-    def _headless_set_status_label(self, pid: int, hidden: bool) -> None:
-        lbl = self._headless_status_labels.get(pid)
-        if lbl is None:
-            return
-        username = self._headless_manager.get_pid_username(pid) if self._headless_manager else None
-        lbl.setText(("hidden" if hidden else "shown") + (", auto" if self._headless_is_auto(username) else ""))
-        color = self._HM_HIDDEN_COLOR if hidden else self._HM_SHOWN_COLOR
-        theme_runtime.bind_style(lbl, f'color: {color}; font-size: 10px;')
-
     def _headless_on_context_menu(self, pos):
         item = self._headless_list.itemAt(pos)
-        if item is None or self._headless_manager is None:
+        if item is None:
             return
-        pid = item.data(Qt.ItemDataRole.UserRole)
-        if not pid:
+        data = item.data(Qt.ItemDataRole.UserRole)
+        if not isinstance(data, dict):
             return
-
-        if pid not in self._headless_selected_pids():
+        if not item.isSelected():
+            self._headless_list.clearSelection()
             self._headless_list.setCurrentItem(item)
 
-        pids = self._headless_selected_pids()
-        any_shown = any(not self._headless_manager.is_hidden(p) for p in pids)
-        any_hidden = any(self._headless_manager.is_hidden(p) for p in pids)
+        rows = self._headless_selected_rows()
+        manager = self._headless_manager
+        pids = [r["pid"] for r in rows if r.get("pid")] if manager is not None else []
+        any_shown = any(not manager.is_hidden(p) for p in pids)
+        any_hidden = any(manager.is_hidden(p) for p in pids)
 
-        usernames = sorted({
-            name for name in (self._headless_manager.get_pid_username(p) for p in pids) if name
-        })
-        auto_on = bool(usernames) and all(self._headless_is_auto(name) for name in usernames)
+        usernames = sorted({r["username"] for r in rows if r.get("username")}, key=str.lower)
+        auto_saved = {n.lower() for n in headless_manager_mod.get_auto_hide(actions.load_ui_settings())}
+        auto_on = bool(usernames) and all(name.lower() in auto_saved for name in usernames)
 
         menu = QMenu(self)
-        act_hide = menu.addAction("Hide") if any_shown else None
-        act_show = menu.addAction("Show") if any_hidden else None
-        act_auto = None
-        if usernames:
-            menu.addSeparator()
-            act_auto = menu.addAction("Auto Hide")
-            act_auto.setCheckable(True)
-            act_auto.setChecked(auto_on)
-            act_auto.setToolTip("Hide this account's Roblox window every time it opens")
+        act_hide = menu.addAction("Hide")
+        act_hide.setEnabled(any_shown)
+        act_show = menu.addAction("Show")
+        act_show.setEnabled(any_hidden)
+        if manager is None:
+            act_hide.setText("Hide (Headless Manager is off)")
+            act_show.setText("Show (Headless Manager is off)")
+        elif not pids:
+            act_hide.setText("Hide (not running)")
+            act_show.setText("Show (not running)")
+        menu.addSeparator()
+        act_auto = menu.addAction("Remove from Auto Hide" if auto_on else "Add to Auto Hide")
+        act_auto.setEnabled(bool(usernames))
 
         chosen = menu.exec(self._headless_list.mapToGlobal(pos))
-        if act_auto and chosen == act_auto:
+        if chosen is None:
+            return
+        if chosen == act_auto:
             self._set_headless_auto_hide(usernames, not auto_on)
-        elif act_hide and chosen == act_hide:
+        elif chosen in (act_hide, act_show) and manager is not None:
+            hide = chosen == act_hide
             for p in pids:
-                self._headless_manager.set_hidden(p, True)
-                self._headless_set_status_label(p, True)
-        elif act_show and chosen == act_show:
-            for p in pids:
-                self._headless_manager.set_hidden(p, False)
-                self._headless_set_status_label(p, False)
+                manager.set_hidden(p, hide)
+            for r in self._headless_latest_rows:
+                if r.get("pid") in pids:
+                    r["hidden"] = hide
+            self._refresh_headless_list(self._headless_latest_rows)
 
     def _start_update_check(self) -> None:
         if not actions.load_ui_settings().get("check_updates_on_startup", True):
@@ -6915,9 +7320,10 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         username = item.data(Qt.ItemDataRole.UserRole)
         return username if username in self.manager.accounts else None
 
-    def _on_account_reorder(self, from_row: int, insert_before_row: int): # Reoder accounts
-        moved = self._row_username(from_row)
-        if moved is None:
+    def _on_account_reorder(self, from_rows, insert_before_row: int): # Reorder one or more accounts
+        rows = [from_rows] if isinstance(from_rows, int) else list(from_rows)
+        moved_names = [name for name in (self._row_username(r) for r in rows) if name]
+        if not moved_names:
             return
         before = self._row_username(insert_before_row)
         visible = [
@@ -6928,7 +7334,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
         with self.manager._accounts_lock:
             order = list(self.manager.accounts)
-            new_order = account_order.move_account(order, moved, before, visible)
+            new_order = account_order.move_accounts(order, moved_names, before, visible)
             if new_order == order:
                 return
             self.manager.accounts = {
@@ -6941,7 +7347,11 @@ class AccountManagerUIQt(QMainWindow): # Main Window
                 print(f"[WARNING] Could not save account order: {e}")
 
         self._refresh_account_list()
-        print(f"[INFO] Moved '{moved}' to position {new_order.index(moved) + 1}.")
+        first = next(name for name in new_order if name in moved_names)
+        if len(moved_names) == 1:
+            print(f"[INFO] Moved '{first}' to position {new_order.index(first) + 1}.")
+        else:
+            print(f"[INFO] Moved {len(moved_names)} accounts to position {new_order.index(first) + 1}.")
 
     # Remove account
     def _on_remove_account(self):
@@ -8534,6 +8944,181 @@ class _EditNoteDialog(QDialog):
     def _accept(self):
         self.note_value = self._entry.text()
         self.accept()
+
+
+class _HeadlessAutoHideAddDialog(QDialog):
+    def __init__(self, manager, auto_hide: set[str], parent=None):
+        super().__init__(parent)
+        self.manager = manager
+        self.selected_accounts: list[str] = []
+        self._auto_hide = {str(n).lower() for n in auto_hide}
+        self._current_group: str | None = None
+
+        self.setWindowTitle("Add Auto Hide Account")
+        self.setMinimumSize(360, 420)
+        self.resize(400, 520)
+        theme_runtime.bind_style(self, theme_styles.DIALOG + f"""
+            QListWidget {{ background: {theme_styles.INPUT}; border: 1px solid {theme_styles.LINE}; font-size: 11px; color: {theme_styles.TEXT}; }}
+            QListWidget::item:selected {{ background: {theme_styles.SELECT}; }}
+            QLabel#accountName {{ color: {theme_styles.TEXT}; font-size: 11px; }}
+            QLabel#noteSep {{ color: @RAM_MUTED@; font-size: 11px; }}
+            QLabel#noteText {{ color: {theme_styles.NOTE}; font-size: 11px; font-weight: 600; }}
+            QPushButton#groupTab {{ background: transparent; border: 1px solid {theme_styles.LINE}; color: {theme_styles.MUTED}; font-size: 10px; padding: 2px 8px; min-height: 20px; }}
+            QPushButton#groupTab:checked {{ background: {theme_styles.SELECT}; color: {theme_styles.TEXT}; }}
+            QPushButton#groupTab:hover {{ background: {theme_styles.SELECT}; }}
+            """)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 14, 16, 14)
+        root.setSpacing(8)
+
+        title = QLabel("Add Auto Hide Account")
+        theme_runtime.bind_style(title, f'color: {theme_styles.TEXT}; font-size: 13px; font-weight: bold;')
+        root.addWidget(title)
+        hint = QLabel(
+            "These accounts' Roblox windows are hidden every time they open.\n"
+            "Ctrl / Shift to select multiple accounts."
+        )
+        theme_runtime.bind_style(hint, f'color: {theme_styles.MUTED}; font-size: 11px;')
+        root.addWidget(hint)
+
+        self._gscroll = QScrollArea()
+        self._gscroll.setWidgetResizable(True)
+        self._gscroll.setFixedHeight(28)
+        self._gscroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        theme_runtime.bind_style(self._gscroll, 'background: transparent; border: none;')
+        gbar = QWidget()
+        theme_runtime.bind_style(gbar, 'background: transparent;')
+        self._gbar_lay = QHBoxLayout(gbar)
+        self._gbar_lay.setContentsMargins(0, 0, 0, 0)
+        self._gbar_lay.setSpacing(4)
+        self._gscroll.setWidget(gbar)
+        root.addWidget(self._gscroll)
+
+        self._acc_list = QListWidget()
+        self._acc_list.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
+        self._acc_list.itemSelectionChanged.connect(self._update_add_button)
+        self._acc_list.itemDoubleClicked.connect(lambda _item: self._on_add())
+        root.addWidget(self._acc_list, 1)
+
+        footer = QHBoxLayout()
+        footer.addStretch(1)
+        cancel_btn = QPushButton("Cancel")
+        cancel_btn.clicked.connect(self.reject)
+        footer.addWidget(cancel_btn)
+        self._add_btn = QPushButton("Add to Auto Hide")
+        self._add_btn.setDefault(True)
+        theme_runtime.bind_style(self._add_btn, f"""
+            QPushButton {{ background: {theme_styles.SELECT}; border: 1px solid {theme_styles.LINE}; min-height: 30px; font-weight: 700; text-align: center; color: {theme_styles.TEXT}; padding: 0 12px; }}
+            QPushButton:hover {{ background: {theme_styles.HOVER}; }}
+            QPushButton:pressed {{ background: {theme_styles.PRESSED}; }}
+            QPushButton:disabled {{ color: {theme_styles.MUTED}; }}
+            """)
+        self._add_btn.clicked.connect(self._on_add)
+        footer.addWidget(self._add_btn)
+        root.addLayout(footer)
+
+        self._rebuild_group_bar()
+        self._populate_list()
+
+    def _rebuild_group_bar(self) -> None:
+        while self._gbar_lay.count():
+            child = self._gbar_lay.takeAt(0)
+            if child.widget():
+                child.widget().deleteLater()
+        names = groups.get_group_names()
+        self._gscroll.setVisible(bool(names))
+        for gval, glabel in [(None, "All")] + [(g, g) for g in names]:
+            btn = QPushButton(glabel)
+            btn.setObjectName("groupTab")
+            btn.setCheckable(True)
+            btn.setChecked(self._current_group == gval)
+            btn.clicked.connect(lambda _=False, g=gval: self._set_group(g))
+            self._gbar_lay.addWidget(btn)
+        self._gbar_lay.addStretch(1)
+
+    def _set_group(self, group_name) -> None:
+        self._current_group = group_name
+        self._rebuild_group_bar()
+        self._populate_list()
+
+    def available_accounts(self) -> list[tuple[str, dict]]:
+        # saved accounts not already on the Auto Hide list, in the account list order
+        items = [
+            (name, data) for name, data in list(self.manager.accounts.items())
+            if name.lower() not in self._auto_hide
+        ]
+        if self._current_group is not None:
+            items = [(u, d) for u, d in items if groups.get_account_group(u) == self._current_group]
+        return items
+
+    def _populate_list(self) -> None:
+        self._acc_list.clear()
+        AV = avatars.AVATAR_SIZE
+        ITEM_H = AV + 6
+        items = self.available_accounts()
+        if not items:
+            empty = QListWidgetItem(
+                "Every account here already uses Auto Hide." if self.manager.accounts
+                else "No saved accounts, add one on the Accounts page."
+            )
+            theme_runtime.bind_foreground(empty, 'MUTED')
+            empty.setFlags(empty.flags() & ~Qt.ItemFlag.ItemIsSelectable)
+            self._acc_list.addItem(empty)
+        par = self.parent()
+        for username, data in items:
+            note = data.get("note", "") if isinstance(data, dict) else ""
+            item = QListWidgetItem("")
+            item.setSizeHint(QSize(0, ITEM_H))
+            item.setData(Qt.ItemDataRole.UserRole, username)
+
+            row = QWidget()
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(4, 0, 6, 0)
+            rl.setSpacing(6)
+            av = QLabel()
+            av.setFixedSize(AV, AV)
+            av.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignHCenter)
+            src_lbl = getattr(par, "_avatar_labels", {}).get(username) if par is not None else None
+            cached_pix = src_lbl.pixmap() if src_lbl is not None else None
+            if cached_pix is not None and not cached_pix.isNull():
+                av.setPixmap(cached_pix)
+            else:
+                theme_runtime.bind_placeholder(av, AV)
+            rl.addWidget(av)
+
+            name_lbl = QLabel(username)
+            name_lbl.setObjectName("accountName")
+            name_lbl.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+            rl.addWidget(name_lbl)
+            if note:
+                sep = QLabel("|")
+                sep.setObjectName("noteSep")
+                rl.addWidget(sep)
+                note_lbl = QLabel(note)
+                note_lbl.setObjectName("noteText")
+                rl.addWidget(note_lbl)
+            rl.addStretch(1)
+            row.setFixedHeight(ITEM_H)
+            self._acc_list.addItem(item)
+            self._acc_list.setItemWidget(item, row)
+        self._update_add_button()
+
+    def _selected(self) -> list[str]:
+        return [
+            it.data(Qt.ItemDataRole.UserRole) for it in self._acc_list.selectedItems()
+            if it.data(Qt.ItemDataRole.UserRole)
+        ]
+
+    def _update_add_button(self) -> None:
+        count = len(self._selected())
+        self._add_btn.setEnabled(count > 0)
+        self._add_btn.setText(f"Add {count} to Auto Hide" if count > 1 else "Add to Auto Hide")
+
+    def _on_add(self) -> None:
+        self.selected_accounts = self._selected()
+        if self.selected_accounts:
+            self.accept()
 
 
 class _AutoRejoinAddWindow(QDialog):

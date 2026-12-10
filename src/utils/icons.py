@@ -32,6 +32,11 @@ PATHS: dict[str, str] = {
     "enter": '<path d="M5 12h12M13 6l6 6-6 6"/>',
     "resize": '<path d="M8 20L20 8M14 20l6-6M20 20h.01"/>',
     "search": '<circle cx="10.5" cy="10.5" r="6.5"/><path d="M16 16l5 5"/>',
+    "eye-off": (
+        '<path d="M10.6 5.1A9.8 9.8 0 0 1 12 5c5 0 8.5 4.5 9.5 7a13 13 0 0 1-2.4 3.6"/>'
+        '<path d="M6.6 6.6C4.6 8 3.2 10.1 2.5 12c1 2.5 4.5 7 9.5 7 1.9 0 3.6-.6 5-1.6"/>'
+        '<path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="M3 3l18 18"/>'
+    ),
 }
 
 # filled shapes, (viewBox, path data)

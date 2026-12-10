@@ -40,11 +40,11 @@ Evanovar RAM is an open source Windows desktop application for organizing Roblox
 - Run multiple Roblox clients using the default mutex method or Handle64 mode.
 - Monitor and recover sessions with Auto-Rejoin, Anti-AFK, activity data, and structured diagnostics.
 - Find games with the Games Selector and retrieve owned private server links with the Private Server Manager.
-- Manage Roblox windows with custom titles, hide/show controls, global grid tiling, and process controls.
+- Manage Roblox windows with custom titles, a Headless Manager page to hide/show or auto-hide clients, global grid tiling, and process controls.
 - Search and edit Roblox settings through a saved local profile with optional Auto Apply.
 - Protect saved account data with hardware encryption or password encryption, and export password-protected account backups.
 - Use Chrome, Firefox, Edge, or the optional portable Chromium browser for account login flows.
-- Customize the interface with color themes, image/GIF/video backgrounds, and detachable pages.
+- Customize the interface with color themes, image/GIF/video backgrounds, detachable pages, and a reorderable navigation panel with hideable categories.
 
 ## Installation
 
@@ -87,7 +87,7 @@ uv run python src/main.py
 | JavaScript login | Open one login browser and optionally run supplied JavaScript after the page loads. |
 | Account search | Filter the list by username, note, group or user ID with the search box above the list (Ctrl+F focuses it, Esc clears it). Every word has to match. |
 | Groups and notes | Create, rename, or delete groups, move accounts between them, filter by group, and assign notes to one or multiple selected accounts. |
-| Account list controls | Use avatars, drag-and-drop ordering, list refresh, and account removal. Enable Ctrl/Shift multi-select under Settings > General for batch actions. |
+| Account list controls | Use avatars, drag-and-drop ordering, list refresh, and account removal. Drag an already selected account to move it straight away, or hold any account for a moment to pick it up. Enable Ctrl/Shift multi-select under Settings > General for batch actions, then drag any selected account to move the whole selection together. |
 | Copy and text export | Copy a selected account's username, saved password, or `User:Pass`, with multiple accounts selected, save the chosen contents to a text file. Cookie copying/export must be enabled under Settings > Developer. Passwords are available only when saved with the account. |
 | Cookie status | Check saved cookies on startup and flag repeated unauthorized responses. Temporary failures remain unknown, and rate limiting pauses the check. Startup checking and the delay between accounts are configurable under Settings > General. |
 | Avatar cache | Avatars are saved locally and downloaded again once they are 7 days old (change it under Settings > General, 0 keeps them forever). If a refresh fails the older copy is still shown, and copies for accounts that no longer exist are cleaned up. |
@@ -119,7 +119,7 @@ uv run python src/main.py
 | Shared login protection | Block access to the shared `RobloxCookies.dat` and `appStorage.json` files while either Multi Roblox mode is active. Existing contents are preserved. Default mode will not start if either file cannot be protected. In Handle64 mode, a file still held by an open client is protected as soon as that client releases it. |
 | Rename Roblox windows | Continuously map Roblox processes to accounts and rename windows to the account username or note. |
 | Window Grid | Arrange visible Roblox windows into an equal grid on the monitor under the cursor. Enable the global shortcut under Settings > Roblox, its default is Ctrl+Shift+A and it can be changed. |
-| Headless Manager | List identified running Roblox clients and hide or show selected windows while the clients keep running. Turn on Auto Hide Window for an account (account right-click menu or the Headless Manager list) to hide its client every time it opens, including after Auto-Rejoin relaunches it. Hidden windows are restored on normal application exit. The scan interval (3 to 60 seconds, 10 by default) is configurable under Settings > Roblox. |
+| Headless Manager | Open the Headless Manager page in the navigation panel and turn on Enable Headless Manager. Press Add Auto Hide Account to pick one or more saved accounts whose clients are hidden every time they open, including after Auto-Rejoin relaunches them. Clients of those accounts that are already running are hidden straight away, and if the manager is off RAM offers to turn it on. The Auto Hide list is saved and stays listed while those accounts are not running. Running clients appear too, right-click to hide or show their windows while they keep running, or to add or remove an account from Auto Hide (also in the account right-click menu). Hidden windows are restored when the manager is turned off and on normal application exit. The scan interval (3 to 60 seconds, 10 by default) is at the bottom of the page. |
 | Kill All Roblox | Use the navigation-panel button to close validated Roblox game clients after confirmation. |
 | Roblox Installer Fix | Temporarily quarantine Roblox installer executables to prevent installer popups, then restore them on exit. |
 | RAM working-set trimming | The optional RAM Boost worker checks clients every 15 seconds and requests working-set trimming when usage reaches the configured threshold. The value is a trigger, not an enforced memory cap. The UI marks this option as potentially causing crashes. |
@@ -159,6 +159,8 @@ While Multi Roblox protects the native files, Roblox cannot persist shared app c
 | Loading screen | A small window with the version and a progress bar shows while the app starts and fades into the main window. It can be turned off under Settings > General. |
 | Themes | Start with one of eight built-in presets or a saved custom theme under Settings > Themes. Customize colors and optionally add an image, animated GIF, or video in the same editor. Every change previews immediately, including dialogs and detached pages. Save a named independent theme, or Revert changes to return to the saved appearance. |
 | Backgrounds and sharing | Combine any preset or custom theme with image, GIF, or video media, using separate Blur and Dim controls. Changing a preset keeps enabled background media in place. Import and export portable `.ramtheme` files containing colors and background media. Built-in presets stay unchanged when you customize them. Advanced interaction colors are available for finer control. |
+| Organize categories | Drag a category in the navigation panel up or down to reorder it. The open category moves as soon as you drag it, any other one after a short hold. Right-click a category to hide it. While a category is hidden, right-click the navigation panel or any category and use Show Category to bring it back. Set to Default in either right-click menu restores the original order and shows every category. At least one category stays visible, and the layout is saved between runs. |
+| Donations | Support the creator from Settings > Donations. |
 | Detachable pages | Right-click a navigation page and choose Open in New Window. Show or reattach it from the same menu, closing the detached window also reattaches it. |
 | Window preferences | Resize the main window, keep its saved size between runs, or enable Always on Top under Settings > General. |
 | System tray | Hide the main window to the system tray, restore it from the tray icon, or exit from the tray menu. |
