@@ -356,7 +356,7 @@ class AutoRejoinWorker:
         while self._recent_launches and now - self._recent_launches[0] >= 120:
             self._recent_launches.popleft()
         self._recent_launches.append(now)
-        if len(self._recent_launches) >= 1:
+        if len(self._recent_launches) >= 5:
             self._temp_locked = True
             self._stop.set()
             self._emit("INACTIVE")
