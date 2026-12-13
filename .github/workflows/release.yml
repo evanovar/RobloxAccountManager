@@ -101,9 +101,5 @@ jobs:
           tag_name: ${{ github.event.inputs.tag || github.ref_name }}
           name: Evanovar RAM ${{ github.event.inputs.tag || github.ref_name }}
           generate_release_notes: true
-          body: |
-            Evanovar RAM manages Roblox accounts and launches multiple clients on Windows 10 and 11.
-
-            [Code signing policy](https://github.com/evanovar/RobloxAccountManager#code-signing-policy) · [Privacy Policy](https://www.evanovarram.com/privacy)
           fail_on_unmatched_files: true
           files: ${{ runner.temp }}/signed-release/EvanovarRAM-${{ env.RAM_RELEASE_TAG }}.exe
