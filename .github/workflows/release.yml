@@ -11,17 +11,33 @@ on:
         required: true
 
 permissions:
+  actions: read
   contents: write
 
 jobs:
   build-and-release:
     runs-on: windows-latest
+    env:
+      RAM_RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      RELEASE_THUMBPRINT: '95619A619F6C383AC727CB4668ED38F6CDD1F089'
 
     steps:
+      - name: Check production signing configuration
+        shell: pwsh
+        run: |
+          if ($env:RAM_RELEASE_TAG -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') {
+            throw "Expected a release tag in vX.Y.Z format."
+          }
+          if ($env:RELEASE_THUMBPRINT -notmatch '^[A-Fa-f0-9]{40}$' -or
+              $env:RELEASE_THUMBPRINT -eq 'C2713034F69DC7531852BE6BB004A7198232B2C7') {
+            throw "RELEASE_THUMBPRINT must be the production certificate SHA-1 thumbprint without spaces."
+          }
+
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: refs/tags/${{ env.RAM_RELEASE_TAG }}
+          persist-credentials: false
 
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -39,21 +55,45 @@ jobs:
 
       - name: Build with PyInstaller
         run: uv run --no-sync python scripts/build.py
-        env:
-          RAM_RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
 
-      - name: Verify build output
+      - name: Upload release build for signing
+        id: unsigned
+        uses: actions/upload-artifact@v7
+        with:
+          name: EvanovarRAM-unsigned-${{ github.run_attempt }}
+          path: dist/EvanovarRAM-${{ env.RAM_RELEASE_TAG }}.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Request production signing and wait for approval
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: 8e3e635e-89d8-4e59-b1a2-8af3fbc8abe0
+          project-slug: RobloxAccountManager
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: windows-exe
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: ${{ runner.temp }}/signed-release
+
+      - name: Verify production signature and version
+        shell: pwsh
         run: |
-          if not exist "dist\EvanovarRAM.exe" (
-            echo Build output missing.
-            exit /b 1
-          )
-          dir /b "dist\EvanovarRAM-v*.exe" >nul 2>&1
-          if errorlevel 1 (
-            echo Versioned release asset missing.
-            exit /b 1
-          )
-        shell: cmd
+          $file = Get-Item -LiteralPath "$env:RUNNER_TEMP/signed-release/EvanovarRAM-$env:RAM_RELEASE_TAG.exe" -ErrorAction Stop
+          $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName
+          if ($signature.Status -ne 'Valid' -or
+              $signature.SignerCertificate.Thumbprint -ne $env:RELEASE_THUMBPRINT -or
+              $null -eq $signature.TimeStamperCertificate) {
+            throw "Expected a valid, timestamped production signature. Status: $($signature.Status)"
+          }
+          $version = $env:RAM_RELEASE_TAG.Substring(1) + '.0'
+          if ($file.VersionInfo.ProductName -cne 'Evanovar RAM' -or
+              $file.VersionInfo.ProductVersion -ne $version -or $file.VersionInfo.FileVersion -ne $version) {
+            throw "Signed executable metadata does not match this release."
+          }
+          Write-Host "Verified $version signed by $($signature.SignerCertificate.Subject)"
 
       - name: Create release
         uses: softprops/action-gh-release@v3
@@ -61,5 +101,9 @@ jobs:
           tag_name: ${{ github.event.inputs.tag || github.ref_name }}
           name: Evanovar RAM ${{ github.event.inputs.tag || github.ref_name }}
           generate_release_notes: true
+          body: |
+            Evanovar RAM manages Roblox accounts and launches multiple clients on Windows 10 and 11.
+
+            [Code signing policy](https://github.com/evanovar/RobloxAccountManager#code-signing-policy) · [Privacy Policy](https://www.evanovarram.com/privacy)
           fail_on_unmatched_files: true
-          files: dist/EvanovarRAM-v*.exe
+          files: ${{ runner.temp }}/signed-release/EvanovarRAM-${{ env.RAM_RELEASE_TAG }}.exe
