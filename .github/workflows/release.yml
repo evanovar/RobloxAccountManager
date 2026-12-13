@@ -68,7 +68,7 @@ jobs:
       - name: Request production signing and wait for approval
         uses: signpath/github-action-submit-signing-request@v3
         with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          api-token: ${{ secrets.SIGNPATH_RELEASE_API_TOKEN }}
           organization-id: 8e3e635e-89d8-4e59-b1a2-8af3fbc8abe0
           project-slug: RobloxAccountManager
           signing-policy-slug: release-signing

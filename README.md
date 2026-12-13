@@ -6,7 +6,7 @@
 
 <p align="center">
   An open-source Roblox account manager for Windows 10 and 11.<br>
-  EasilyOrganize accounts, launch multiple clients, and join games from the app.
+  Organize accounts, launch multiple clients, and join games from the app.
 </p>
 
 <p align="center">
