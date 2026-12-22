@@ -26,6 +26,8 @@
   <img src="assets/account-manager.png" width="800" alt="Evanovar RAM showing account groups, per-client memory and CPU usage, game launch controls, and recent games">
 </p>
 
+> [!NOTE]
+> Looking for a Linux version? Check out [Evanovar RAM for Linux](https://github.com/evanovar/RobloxAccountManagerLinux)
 
 ## Download
 
