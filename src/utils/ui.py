@@ -68,6 +68,7 @@ import features.account_creator as account_creator_mod
 import features.auto_rejoin as ar
 import features.account_filter as account_filter
 import features.account_order as account_order
+import features.app_login as app_login_mod
 import features.avatars as avatars
 import features.cookie_validator as cookie_validator_mod
 import features.chromium as chromium_mod
@@ -1342,6 +1343,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             except Exception as e:
                 print(f"[ERROR] Failed to quarantine installers: {e}")
 
+        app_login_mod.restore_leftovers()
+
         if S.get("websocket_enabled") and S.get("developer_mode"):
             self._ws_server.start()
 
@@ -2177,10 +2180,12 @@ class AccountManagerUIQt(QMainWindow): # Main Window
 
         # Dropdown menu for add button
         add_menu = self._add_btn.menu()
+        act_app = add_menu.addAction("Add via Roblox App")
         act_cookie = add_menu.addAction("Import Cookie")
         act_userpass = add_menu.addAction("Import User:Pass")
         act_creator = add_menu.addAction("Account Creator")
         act_js = add_menu.addAction("Javascript")
+        act_app.triggered.connect(self._on_add_account_app)
         act_cookie.triggered.connect(self._on_import_cookie)
         act_userpass.triggered.connect(self._on_import_userpass)
         act_creator.triggered.connect(self._on_account_creator)
@@ -7226,6 +7231,13 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             self.manager,
             on_done=self._on_add_done,
         )
+
+    def _on_add_account_app(self):
+        app_login_mod.add_account_app(self.manager, on_done=self._on_app_login_done)
+
+    def _on_app_login_done(self, success: bool, result):
+        if result.code != app_login_mod.CLOSED_CODE:
+            self._on_add_done(success, result)
 
     def _on_import_cookie(self):
         dlg = _ImportCookieDialog(self)

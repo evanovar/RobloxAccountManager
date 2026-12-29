@@ -1985,12 +1985,12 @@ _mr_storage_lock_guard = threading.Lock()
 
 
 def _try_storage_locks(state: dict) -> list[str]:
-    # lock whatever is free, returns the files still held by an open client
     missing = []
     with _mr_storage_lock_guard:
-        # multi roblox was turned off, never lock after cleanup
         if state.get("released"):
             return []
+        if state.get("paused"):
+            return [filename for _, filename in _STORAGE_LOCKS]
         for key, filename in _STORAGE_LOCKS:
             if state.get(key):
                 continue
@@ -2004,9 +2004,55 @@ def _try_storage_locks(state: dict) -> list[str]:
     return missing
 
 
+def _unlock_storage_file(storage_lock: dict | None, fallback_file=None) -> None:
+    storage_lock = storage_lock or {}
+    f = storage_lock.get("file") or fallback_file
+    if f and storage_lock.get("acquired"):
+        try:
+            f.seek(storage_lock.get("offset", 0))
+            msvcrt.locking(
+                f.fileno(),
+                msvcrt.LK_UNLCK,
+                storage_lock.get("length", 1),
+            )
+        except Exception as e:
+            print(f"[Multi Roblox] Failed to unlock native storage file: {e}")
+    if f:
+        try:
+            f.close()
+        except Exception:
+            pass
+
+
+def pause_storage_locks() -> dict | None:
+    state = _mr_handle
+    if not state:
+        return None
+    with _mr_storage_lock_guard:
+        if state.get("released"):
+            return None
+        state["paused"] = True
+        for key, _ in _STORAGE_LOCKS:
+            _unlock_storage_file(state.pop(key, None))
+        state["file"] = None
+    print("[Multi Roblox] Login files unlocked for an app login.")
+    return state
+
+
+def resume_storage_locks(state: dict, attempts: int = 10) -> bool:
+    with _mr_storage_lock_guard:
+        state.pop("paused", None)
+    for attempt in range(attempts):
+        missing = _try_storage_locks(state)
+        if not missing:
+            return True
+        if attempt < attempts - 1:
+            time.sleep(0.5)
+    print(f"[Multi Roblox] Could not lock the login files again: {', '.join(missing)}")
+    return False
+
+
 def enable_multi_roblox(method: str = "default") -> tuple[bool, str]:
-    # Startup changes the native context used by every launch entry point.
-    # Do not block the UI while an existing launch is being confirmed.
     if not launch_monitor.LAUNCH_LOCK.acquire(blocking=False):
         return False, "ROBLOX_LAUNCH_IN_PROGRESS"
     try:
@@ -2300,23 +2346,7 @@ def _release_multi_roblox_resources(state: dict) -> None:
     with _mr_storage_lock_guard:
         state["released"] = True
     for lock_name, fallback_file in (("cookie_lock", state.get("file")), ("app_storage_lock", None)):
-        storage_lock = state.get(lock_name) or {}
-        f = storage_lock.get("file") or fallback_file
-        if f and storage_lock.get("acquired"):
-            try:
-                f.seek(storage_lock.get("offset", 0))
-                msvcrt.locking(
-                    f.fileno(),
-                    msvcrt.LK_UNLCK,
-                    storage_lock.get("length", 1),
-                )
-            except Exception as e:
-                print(f"[Multi Roblox] Failed to unlock native storage file: {e}")
-        if f:
-            try:
-                f.close()
-            except Exception:
-                pass
+        _unlock_storage_file(state.get(lock_name), fallback_file)
 
     mutexes = list(state.get("mutexes") or [])
     if not mutexes and state.get("mutex"):
