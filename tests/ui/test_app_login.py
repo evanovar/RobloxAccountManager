@@ -13,7 +13,7 @@ class AppLoginHandlerTests(unittest.TestCase):
         start.assert_called_once_with(window.manager, on_done=window._on_app_login_done)
 
     def test_closing_roblox_is_silent_and_other_results_are_shown(self):
-        closed = OperationResult.failure(ui.app_login_mod.CLOSED_CODE, "", "")
+        closed = OperationResult.failure("APP_LOGIN_CLOSED", "", "")
         for result, shown in ((closed, False), (OperationResult.success("added"), True), (OperationResult.failure("X", "x", "x"), True)):
             with self.subTest(result=result):
                 window = MagicMock()

@@ -7236,7 +7236,7 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         app_login_mod.add_account_app(self.manager, on_done=self._on_app_login_done)
 
     def _on_app_login_done(self, success: bool, result):
-        if result.code != app_login_mod.CLOSED_CODE:
+        if result.code != "APP_LOGIN_CLOSED":
             self._on_add_done(success, result)
 
     def _on_import_cookie(self):
@@ -7775,10 +7775,14 @@ class AccountManagerUIQt(QMainWindow): # Main Window
         theme_runtime.bind_style(copy_menu, f"""
             QMenu {{ background: {theme_styles.PANEL}; border: 1px solid {theme_styles.LINE}; color: {theme_styles.TEXT}; font-size: 11px; }}
             QMenu::item:selected {{ background: {theme_styles.SELECT}; }}
+            QMenu::item:disabled {{ color: {theme_styles.MUTED}; }}
             """)
+        has_password = any(self.manager.accounts.get(name, {}).get("password") for name in auto_targets)
         act_copy_user = copy_menu.addAction("Copy Username")
         act_copy_pass = copy_menu.addAction("Copy Password")
+        act_copy_pass.setEnabled(has_password)
         act_copy_up = copy_menu.addAction("Copy User:Pass")
+        act_copy_up.setEnabled(has_password)
         copy_cookie_enabled = S.get("enable_copy_cookie", False)
         act_copy_cookie = copy_menu.addAction("Copy Cookie")
         act_copy_cookie.setEnabled(copy_cookie_enabled)
@@ -7830,6 +7834,8 @@ class AccountManagerUIQt(QMainWindow): # Main Window
             d = self.manager.accounts.get(u, {})
             return {"username": u, "password": d.get("password", ""), "cookie": d.get("cookie", "")}
         targets = multi_sel if is_multi else [username]
+        if chosen in (act_pass, act_up):
+            targets = [u for u in targets if _get_data(u)["password"]]
         if chosen == act_user:
             field, fmt = "username", lambda d: d["username"]
         elif chosen == act_pass:

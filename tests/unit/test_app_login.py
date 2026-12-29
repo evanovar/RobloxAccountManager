@@ -139,7 +139,7 @@ class AppLoginTests(unittest.TestCase):
 
     def test_closing_roblox_ends_the_login(self):
         result = self.run_login(seconds=0.5)
-        self.assertEqual(result.code, app_login.CLOSED_CODE)
+        self.assertEqual(result.code, "APP_LOGIN_CLOSED")
         self.manager.import_cookie_account_result.assert_not_called()
         self.assert_restored()
 
@@ -185,7 +185,7 @@ class AppLoginTests(unittest.TestCase):
 
     def test_closing_the_launcher_ends_the_login(self):
         result, seconds = self.run_launcher(1)
-        self.assertEqual(result.code, app_login.CLOSED_CODE)
+        self.assertEqual(result.code, "APP_LOGIN_CLOSED")
         self.assertLess(seconds, 4)
         self.assert_restored()
 
@@ -317,7 +317,6 @@ class OpenGamesTests(AppLoginTests):
         super().assert_restored()
         self.assertEqual(actions._try_storage_locks(self.state), [])
 
-    # these only make sense without Multi Roblox
     test_new_files_are_removed_when_there_was_no_session = None
     test_locked_file_keeps_the_session = None
     test_failed_restore_keeps_the_backup_for_the_next_start = None
@@ -340,7 +339,7 @@ class OpenGamesTests(AppLoginTests):
         self.window = False
         wrote = []
         result = self.run_login(lambda: wrote.append(self.process.poll()), seconds=0.5)
-        self.assertEqual(result.code, app_login.CLOSED_CODE)
+        self.assertEqual(result.code, "APP_LOGIN_CLOSED")
         self.assertNotEqual(wrote, [None])
         self.assertTrue(self.run_login(lambda: self.write(self.cookies, LOGGED_IN)))
         self.assert_restored()
@@ -362,7 +361,7 @@ class OpenGamesTests(AppLoginTests):
 
     def test_an_open_account_is_never_imported(self):
         result = self.run_login(lambda: self.write(self.cookies, logged_in(COOKIE + "GAME")), seconds=1)
-        self.assertEqual(result.code, app_login.CLOSED_CODE)
+        self.assertEqual(result.code, "APP_LOGIN_CLOSED")
         self.assertEqual(self.lookup.call_count, 1)
         self.manager.import_cookie_account_result.assert_not_called()
         self.assert_restored()
