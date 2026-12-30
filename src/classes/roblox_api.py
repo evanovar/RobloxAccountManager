@@ -15,7 +15,7 @@ import threading
 from pathlib import Path
 
 from .operation_result import OperationResult, unexpected_result
-lazy from features import diagnostics
+lazy from features import diagnostics, window_link
 
 _PLACE_ID_RE = re.compile(r"[0-9]{1,20}")
 _JOB_ID_RE = re.compile(r"[0-9A-Za-z-]{1,64}")
@@ -658,6 +658,7 @@ class RobloxAPI:
     @staticmethod
     def _execute_launch(url, launcher_preference, custom_launcher_path=""):
         """Execute the Roblox launch with the specified launcher"""
+        window_link.repair_window_link()
         try:
             if launcher_preference == "custom":
                 raw_custom_path = str(custom_launcher_path or "").strip()
