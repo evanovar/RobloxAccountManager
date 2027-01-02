@@ -104,24 +104,28 @@ class RecentGamesAndAutoRejoinTests(unittest.TestCase):
         games = account_actions.load_recent_games()
         self.assertEqual([game["place_id"] for game in games], [str(n) for n in range(34, 4, -1)])
 
-    def test_loading_oversized_history_removes_the_oldest_entries_from_disk(self):
+    def test_loading_never_deletes_games_and_adding_one_drops_the_oldest(self):
         history = [{"place_id": str(n), "name": f"Game {n}"} for n in range(19, -1, -1)]
         with open(self.recent, "w", encoding="utf-8") as handle:
             json.dump(history, handle)
         games = account_actions.load_recent_games()
         self.assertEqual(games, history[:10])
         with open(self.recent, encoding="utf-8") as handle:
-            self.assertEqual(json.load(handle), history[:10])
+            self.assertEqual(json.load(handle), history)
+        account_actions.save_recent_game("99", "New")
+        with open(self.recent, encoding="utf-8") as handle:
+            self.assertEqual([game["place_id"] for game in json.load(handle)],
+                             ["99"] + [game["place_id"] for game in history[:9]])
 
-    def test_lowering_the_limit_keeps_the_most_recent_entries(self):
+    def test_lowering_the_limit_by_accident_can_be_undone(self):
         settings_store.save("max_recent_games", 20)
         for number in range(20):
             account_actions.save_recent_game(str(number), f"Game {number}")
         settings_store.save("max_recent_games", 5)
         self.assertEqual([game["place_id"] for game in account_actions.load_recent_games()],
                          ["19", "18", "17", "16", "15"])
-        with open(self.recent, encoding="utf-8") as handle:
-            self.assertEqual(len(json.load(handle)), 5)
+        settings_store.save("max_recent_games", 20)
+        self.assertEqual(len(account_actions.load_recent_games()), 20)
 
     def test_replaying_a_game_moves_it_to_the_front_without_duplicating_it(self):
         settings_store.save("max_recent_games", 5)
@@ -131,15 +135,6 @@ class RecentGamesAndAutoRejoinTests(unittest.TestCase):
         account_actions.save_recent_game("5", "New Game")
         self.assertEqual([game["place_id"] for game in account_actions.load_recent_games()],
                          ["5", "1", "4", "3", "2"])
-
-    def test_failed_history_trim_keeps_the_existing_file(self):
-        history = [{"place_id": str(n)} for n in range(19, -1, -1)]
-        with open(self.recent, "w", encoding="utf-8") as handle:
-            json.dump(history, handle)
-        with mock.patch("json.dump", side_effect=OSError("disk full")):
-            self.assertEqual(account_actions.load_recent_games(), history[:10])
-        with open(self.recent, encoding="utf-8") as handle:
-            self.assertEqual(json.load(handle), history)
 
     def test_recent_games_limit_validation_matches_the_setting_range(self):
         for value, expected in ((None, 10), ("bad", 10), ("15", 15), (1, 5), (100, 50),

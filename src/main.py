@@ -28,11 +28,15 @@ _data_dir_warning = initialize_data_dir()
 from features import diagnostics
 import features.settings_store as settings_store
 from utils.app_paths import get_data_dir, get_resource_path
+from utils.data_access import unlock_data_dir
 from utils.version import APP_VERSION
 
 diagnostics.install(APP_VERSION)
 if _data_dir_warning:
     print(f"[WARNING] {_data_dir_warning}")
+
+if not SMOKE_TEST:
+    unlock_data_dir(get_data_dir())
 
 from utils import splash
 

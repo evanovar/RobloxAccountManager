@@ -70,14 +70,7 @@ def _load_recent_games_unlocked() -> list[dict]:
 
 def load_recent_games() -> list[dict]:
     with _RECENT_GAMES_LOCK:
-        games = _load_recent_games_unlocked()
-        limited = games[:get_recent_games_limit()]
-        if len(limited) < len(games):
-            try:
-                write_json_atomic(_RECENT_GAMES_FILE, limited, prefix=".recent_games.")
-            except OSError as exc:
-                print(f"[WARNING] Recent games history could not be trimmed: {exc}")
-        return limited
+        return _load_recent_games_unlocked()[:get_recent_games_limit()]
 
 
 def save_recent_game(place_id: str, name: str, private_server: str = "") -> None:
@@ -107,7 +100,7 @@ def remove_recent_game(place_id: str, private_server: str = "") -> None:
                     and str(game.get("private_server", "")) == str(private_server))
         ]
         if len(remaining) != len(games):
-            write_json_atomic(_RECENT_GAMES_FILE, remaining[:get_recent_games_limit()], prefix=".recent_games.")
+            write_json_atomic(_RECENT_GAMES_FILE, remaining, prefix=".recent_games.")
 
 # UI settings persistence
 

@@ -13,7 +13,7 @@ from utils import ui
 
 
 class RecentGamesSettingTests(unittest.TestCase):
-    def test_lowering_the_setting_trims_the_file_and_refreshes_the_visible_list(self):
+    def test_lowering_the_setting_only_shortens_the_visible_list(self):
         QApplication.instance() or QApplication([])
         recent_list = QListWidget()
         self.addCleanup(recent_list.deleteLater)
@@ -34,7 +34,7 @@ class RecentGamesSettingTests(unittest.TestCase):
                     self.assertEqual([recent_list.item(i).text() for i in range(5)],
                                      [f"Game {n}" for n in range(19, 14, -1)])
                     with open(history_path, encoding="utf-8") as handle:
-                        self.assertEqual(json.load(handle), history[:5])
+                        self.assertEqual(json.load(handle), history)
                 finally:
                     settings_store.invalidate()
 
